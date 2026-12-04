@@ -329,8 +329,29 @@ Now you're ready to deploy the FFU to your device.
 
 ## Deploying to a physical machine
 
-Deployment should be fairly straight forward: boot off the USB device and the deployment of the FFU and drivers should happen automatically. If you selected **Prompt for Device Name** or another supported device naming option, that naming step will happen during deployment.
+Boot from the USB device. At the deployment source prompt, enter `Usb` or press Enter. Follow the image and target disk selection prompts, if shown. If you selected **Prompt for Device Name** or another supported device naming option, that naming step occurs during deployment.
 
+You can also use files on a network share. Use the steps below.
+
+## Deploying from a network share
+
+Use the same WinPE image for QNAP and Windows Server shares. Keep your existing network boot setup.
+
+Put `.ffu` files directly in the share root. Keep optional files in `Autopilot`, `Drivers`, `PPKG`, `unattend`, and `WinRE`. You can copy the prepared files from a USB Deploy partition. Include the prepared `unattend.xml` and naming files if your deployment uses them.
+
+The account needs read access to deployment files and write access for logs. For provisioning packages, it also needs delete access: the script deletes root-level `.ppkg` files before copying the selected package from `PPKG`.
+
+1. Boot the updated WinPE image.
+2. Enter `Network` at the source prompt.
+3. Enter the share path, for example `\\server\deployment`.
+4. Enter credentials if `net use` asks for them.
+5. After the connection succeeds, follow the deployment prompts.
+
+Startup maps the share to `Z:` by default. Empty paths and failed connections cause another share prompt. Startup retries until the connection succeeds. It does not switch to USB.
+
+Check the share root for `ScriptLog.txt` and copied diagnostic logs. Existing log files can be overwritten. If `ApplyFFU.ps1` returns a failure code, startup shows the imaging error and pauses before it exits.
+
+See [Create PE Media](/FFU/create_pemedia.html#use-usb-or-a-network-share-at-startup) to update the image and include network drivers.
 
 ## Deploying to a Hyper-V Virtual Machine
 
@@ -396,7 +417,7 @@ Once populated, the Deploy VHDX contains exactly what a USB drive's Deploy parti
 > For ARM64 builds, the ISO will be named `WinPE_FFU_Deploy_arm64.iso`.
 
 4. Set the boot order so the VM boots from the DVD drive first
-5. Start the VM — WinPE will boot, locate the Deploy volume by its **Deploy** label, and apply the FFU to Disk 0 automatically
+5. Start the VM. At the source prompt, enter `Usb` or press Enter. WinPE finds the fixed NTFS volume with the **Deploy** label and starts deployment to Disk 0.
 
 Deployment proceeds identically to a physical device. Drivers, unattend, and any other files present in the Deploy VHDX are applied just as they would be from the Deploy partition of a USB drive.
 
