@@ -1,4 +1,11 @@
-﻿function Get-USBDrive() {
+﻿param(
+    [ValidateSet('Usb', 'Network')]
+    [string]$DeploymentSource = 'Usb',
+
+    [string]$NetworkSharePath
+)
+
+function Get-USBDrive() {
     $USBDriveLetter = (Get-Volume | Where-Object { $_.DriveType -eq 'Removable' -and $_.FileSystemType -eq 'NTFS' }).DriveLetter
     if ($null -eq $USBDriveLetter) {
         #Must be using a fixed USB drive - difficult to grab drive letter from win32_diskdrive. Assume user followed instructions and used Deploy as the friendly name for partition
@@ -13,6 +20,27 @@
     }
     $USBDriveLetter = $USBDriveLetter + ":\"
     return $USBDriveLetter
+}
+
+function Get-NetworkShare {
+    param(
+        [string]$Path
+    )
+
+    if ([string]::IsNullOrWhiteSpace($Path)) {
+        throw 'NetworkSharePath is required when DeploymentSource is Network. Map the share before running ApplyFFU.'
+    }
+
+    if (-not (Test-Path -LiteralPath $Path -PathType Container -ErrorAction Stop)) {
+        throw "Network deployment path '$Path' is not an available directory. Map the share before running ApplyFFU."
+    }
+
+    $share = Get-Item -LiteralPath $Path -ErrorAction Stop
+    if ($share.PSProvider.Name -ne 'FileSystem') {
+        throw "Network deployment path '$Path' must be a filesystem directory."
+    }
+
+    return $share.FullName.TrimEnd('\') + '\'
 }
 
 function Get-HardDrive() {
@@ -1060,9 +1088,9 @@ function Stop-Script {
     if (-not [string]::IsNullOrWhiteSpace($Message)) {
         Write-Error -Message $Message
     }
-    WriteLog "Copying dism log to $USBDrive"
-    Invoke-Process xcopy "X:\Windows\logs\dism\dism.log $USBDrive /Y" 
-    WriteLog "Copying dism log to $USBDrive succeeded"
+    WriteLog "Copying dism log to $DeploymentRoot"
+    Invoke-Process xcopy "X:\Windows\logs\dism\dism.log $DeploymentRoot /Y"
+    WriteLog "Copying dism log to $DeploymentRoot succeeded"
     Read-Host "Press Enter to exit"
     Exit
 }
@@ -1178,11 +1206,22 @@ function Remove-DriverSubstMapping {
     }
 }
         
-#Get USB Drive and create log file
+#Get the deployment source and create log file.
 $LogFileName = 'ScriptLog.txt'
-$USBDrive = Get-USBDrive
-New-item -Path $USBDrive -Name $LogFileName -ItemType "file" -Force | Out-Null
-$LogFile = $USBDrive + $LogFilename
+if ($DeploymentSource -eq 'Network') {
+    $DeploymentRoot = Get-NetworkShare -Path $NetworkSharePath
+    try {
+        New-Item -Path $DeploymentRoot -Name $LogFileName -ItemType 'file' -Force -ErrorAction Stop | Out-Null
+    }
+    catch {
+        throw "Cannot create $LogFileName on network deployment path '$DeploymentRoot': $_"
+    }
+}
+else {
+    $DeploymentRoot = Get-USBDrive
+    New-item -Path $DeploymentRoot -Name $LogFileName -ItemType "file" -Force | Out-Null
+}
+$LogFile = $DeploymentRoot + $LogFileName
 $version = '2609.1'
 WriteLog 'Begin Logging'
 WriteLog "Script version: $version"
@@ -1269,7 +1308,7 @@ Write-SystemInformation -SystemInformation $sysInfoObject
 
 #Find FFU Files
 Write-SectionHeader 'FFU File Selection'
-[array]$FFUFiles = @(Get-ChildItem -Path $USBDrive*.ffu)
+[array]$FFUFiles = @(Get-ChildItem -Path $DeploymentRoot*.ffu)
 $FFUCount = $FFUFiles.Count
 
 #If multiple FFUs found, ask which to install
@@ -1303,7 +1342,7 @@ else {
 }
 
 #FindAP
-$APFolder = $USBDrive + "Autopilot\"
+$APFolder = $DeploymentRoot + "Autopilot\"
 If (Test-Path -Path $APFolder) {
     [array]$APFiles = @(Get-ChildItem -Path $APFolder*.json)
     $APFilesCount = $APFiles.Count
@@ -1314,7 +1353,7 @@ If (Test-Path -Path $APFolder) {
 
 
 #FindPPKG
-$PPKGFolder = $USBDrive + "PPKG\"
+$PPKGFolder = $DeploymentRoot + "PPKG\"
 if (Test-Path -Path $PPKGFolder) {
     [array]$PPKGFiles = @(Get-ChildItem -Path $PPKGFolder*.ppkg)
     $PPKGFilesCount = $PPKGFiles.Count
@@ -1324,7 +1363,7 @@ if (Test-Path -Path $PPKGFolder) {
 }
 
 #FindUnattend
-$UnattendFolder = $USBDrive + "unattend\"
+$UnattendFolder = $DeploymentRoot + "unattend\"
 $UnattendSourceFilePath = $UnattendFolder + "unattend.xml"
 $UnattendWorkingFilePath = Join-Path -Path $env:TEMP -ChildPath 'unattend.xml'
 $UnattendPrefixPath = $UnattendFolder + "prefixes.txt"
@@ -1534,7 +1573,7 @@ else {
 }
 
 #Find Drivers
-$DriversPath = $USBDrive + "Drivers"
+$DriversPath = $DeploymentRoot + "Drivers"
 $DriverSourcePath = $null
 $DriverSourceType = $null # Will be 'WIM' or 'Folder'
 $driverMappingPath = Join-Path -Path $DriversPath -ChildPath "DriverMapping.json"
@@ -1859,7 +1898,7 @@ if ($recoveryPartition) {
 }
 
 #Copy modified WinRE if folder exists, else copy inbox WinRE
-$WinRE = $USBDrive + "WinRE\winre.wim"
+$WinRE = $DeploymentRoot + "WinRE\winre.wim"
 If (Test-Path -Path $WinRE) {
     WriteLog 'Copying modified WinRE to Recovery directory'
     if ($null -eq $recoveryPartition) {
@@ -1896,21 +1935,21 @@ If ($APFileToInstall) {
 If ($PPKGFileToInstall) {
     Write-SectionHeader -Title 'Applying Provisioning Package'
     try {
-        #Make sure to delete any existing PPKG on the USB drive
-        Get-Childitem -Path $USBDrive\*.ppkg | ForEach-Object {
+        #Make sure to delete any existing PPKG on the deployment root
+        Get-Childitem -Path $DeploymentRoot\*.ppkg | ForEach-Object {
             Remove-item -Path $_.FullName
         }
-        WriteLog "Copying $PPKGFileToInstall to $USBDrive"
-        Write-Host "Copying $PPKGFileToInstall to $USBDrive"
+        WriteLog "Copying $PPKGFileToInstall to $DeploymentRoot"
+        Write-Host "Copying $PPKGFileToInstall to $DeploymentRoot"
         # Quote paths to handle PPKG filenames with spaces
-        Invoke-process xcopy.exe """$PPKGFileToInstall"" ""$USBDrive"""
-        WriteLog "Copying $PPKGFileToInstall to $USBDrive succeeded"
-        Write-Host "Copying $PPKGFileToInstall to $USBDrive succeeded"
+        Invoke-process xcopy.exe """$PPKGFileToInstall"" ""$DeploymentRoot"""
+        WriteLog "Copying $PPKGFileToInstall to $DeploymentRoot succeeded"
+        Write-Host "Copying $PPKGFileToInstall to $DeploymentRoot succeeded"
     }
 
     catch {
-        Writelog "Copying $PPKGFileToInstall to $USBDrive failed with error: $_"
-        Write-Host "Copying $PPKGFileToInstall to $USBDrive failed with error: $_"
+        Writelog "Copying $PPKGFileToInstall to $DeploymentRoot failed with error: $_"
+        Write-Host "Copying $PPKGFileToInstall to $DeploymentRoot failed with error: $_"
         throw $_
     }
 }
@@ -2000,10 +2039,10 @@ if ($null -ne $DriverSourcePath) {
                 $setupApiLogPath = 'W:\Windows\INF\setupapi.offline.log'
                 if (Test-Path -Path $setupApiLogPath) {
                     try {
-                        Invoke-Process xcopy.exe """$setupApiLogPath"" ""$USBDrive"" /Y"
+                        Invoke-Process xcopy.exe """$setupApiLogPath"" ""$DeploymentRoot"" /Y"
                     }
                     catch {
-                        WriteLog "Warning: Failed to copy setupapi.offline.log to $USBDrive. "
+                        WriteLog "Warning: Failed to copy setupapi.offline.log to $DeploymentRoot. "
                     }
                 }
                 else {
@@ -2022,19 +2061,19 @@ if ($null -ne $DriverSourcePath) {
 
             # Copy troubleshooting logs to the USB drive when driver installation fails
             try {
-                Invoke-Process cmd.exe "/c copy /Y ""X:\Windows\logs\dism\dism.log"" ""$($USBDrive)dism_driverinject.log"""
+                Invoke-Process cmd.exe "/c copy /Y ""X:\Windows\logs\dism\dism.log"" ""$($DeploymentRoot)dism_driverinject.log"""
             }
             catch {
-                WriteLog "Warning: Failed to copy dism.log to $USBDrive."
+                WriteLog "Warning: Failed to copy dism.log to $DeploymentRoot."
             }
 
             $setupApiLogPath = 'W:\Windows\INF\setupapi.offline.log'
             if (Test-Path -Path $setupApiLogPath) {
                 try {
-                    Invoke-Process xcopy.exe """$setupApiLogPath"" ""$USBDrive"" /Y"
+                    Invoke-Process xcopy.exe """$setupApiLogPath"" ""$DeploymentRoot"" /Y"
                 }
                 catch {
-                    WriteLog "Warning: Failed to copy setupapi.offline.log to $USBDrive."
+                    WriteLog "Warning: Failed to copy setupapi.offline.log to $DeploymentRoot."
                 }
             }
             else {
@@ -2093,10 +2132,10 @@ if ($null -ne $DriverSourcePath) {
                 $setupApiLogPath = 'W:\Windows\INF\setupapi.offline.log'
                 if (Test-Path -Path $setupApiLogPath) {
                     try {
-                        Invoke-Process xcopy.exe """$setupApiLogPath"" ""$USBDrive"" /Y"
+                        Invoke-Process xcopy.exe """$setupApiLogPath"" ""$DeploymentRoot"" /Y"
                     }
                     catch {
-                        WriteLog "Warning: Failed to copy setupapi.offline.log to $USBDrive. "
+                        WriteLog "Warning: Failed to copy setupapi.offline.log to $DeploymentRoot. "
                     }
                 }
                 else {
@@ -2115,19 +2154,19 @@ if ($null -ne $DriverSourcePath) {
 
             # Copy troubleshooting logs to the USB drive when driver installation fails
             try {
-                Invoke-Process xcopy.exe "X:\Windows\logs\dism\dism.log $USBDrive /Y"
+                Invoke-Process xcopy.exe "X:\Windows\logs\dism\dism.log $DeploymentRoot /Y"
             }
             catch {
-                WriteLog "Warning: Failed to copy dism.log to $USBDrive."
+                WriteLog "Warning: Failed to copy dism.log to $DeploymentRoot."
             }
 
             $setupApiLogPath = 'W:\Windows\INF\setupapi.offline.log'
             if (Test-Path -Path $setupApiLogPath) {
                 try {
-                    Invoke-Process xcopy.exe """$setupApiLogPath"" ""$USBDrive"" /Y"
+                    Invoke-Process xcopy.exe """$setupApiLogPath"" ""$DeploymentRoot"" /Y"
                 }
                 catch {
-                    WriteLog "Warning: Failed to copy setupapi.offline.log to $USBDrive."
+                    WriteLog "Warning: Failed to copy setupapi.offline.log to $DeploymentRoot."
                 }
             }
             else {
@@ -2159,10 +2198,10 @@ Invoke-Process bcdedit.exe "/set {fwbootmgr} displayorder {bootmgr} /addfirst"
 WriteLog "Setting Windows Boot Manager to be first in the default display order."
 Write-Host "Setting Windows Boot Manager to be first in the default display order."
 Invoke-Process bcdedit.exe "/set {bootmgr} displayorder {default} /addfirst"
-#Copy DISM log to USBDrive
-WriteLog "Copying dism log to $USBDrive"
-invoke-process xcopy "X:\Windows\logs\dism\dism.log $USBDrive /Y" 
-WriteLog "Copying dism log to $USBDrive succeeded"
+#Copy DISM log to deployment root
+WriteLog "Copying dism log to $DeploymentRoot"
+invoke-process xcopy "X:\Windows\logs\dism\dism.log $DeploymentRoot /Y"
+WriteLog "Copying dism log to $DeploymentRoot succeeded"
 
 
 
