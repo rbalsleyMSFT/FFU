@@ -9401,8 +9401,13 @@ if ($InstallApps) {
                 foreach ($defenderExe in $defenderDownloadedFiles) {
                     $escapedDefenderExe = $defenderExe -replace "'", "''"
                     $defenderScriptLines.Add("`$defenderExePath = Join-Path -Path `$env:FFUAppsRoot -ChildPath 'Defender\$escapedDefenderExe'")
-                    $defenderScriptLines.Add('$process = Start-Process -FilePath $defenderExePath -Wait -PassThru')
-                    $defenderScriptLines.Add("Write-Host `"Defender update '$escapedDefenderExe' exited with code `$(`$process.ExitCode).`"")
+                    $defenderScriptLines.Add('$process = Start-Process -FilePath $defenderExePath -PassThru')
+                    $defenderScriptLines.Add('if ($process.WaitForExit(600000)) {')
+                    $defenderScriptLines.Add("    Write-Host `"Defender update '$escapedDefenderExe' exited with code `$(`$process.ExitCode).`"")
+                    $defenderScriptLines.Add('} else {')
+                    $defenderScriptLines.Add("    Write-Warning `"Defender update '$escapedDefenderExe' did not exit within 10 minutes; stopping lingering setup process.`"")
+                    $defenderScriptLines.Add('    Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue')
+                    $defenderScriptLines.Add('}')
                 }
                 $installDefenderCommand = $defenderScriptLines -join "`r`n"
                 WriteLog "Creating $installDefenderPath"
@@ -9471,8 +9476,13 @@ if ($InstallApps) {
                 $escapedMsrtFile = $MSRTFileName -replace "'", "''"
                 $installMSRTCommand = @(
                     "`$msrtExePath = Join-Path -Path `$env:FFUAppsRoot -ChildPath 'MSRT\$escapedMsrtFile'"
-                    '$process = Start-Process -FilePath $msrtExePath -ArgumentList ''/quiet'' -Wait -PassThru'
-                    'Write-Host "MSRT installer exited with code $($process.ExitCode)."'
+                    '$process = Start-Process -FilePath $msrtExePath -ArgumentList ''/quiet'' -PassThru'
+                    'if ($process.WaitForExit(600000)) {'
+                    '    Write-Host "MSRT installer exited with code $($process.ExitCode)."'
+                    '} else {'
+                    '    Write-Warning "MSRT installer did not exit within 10 minutes; stopping lingering setup process."'
+                    '    Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue'
+                    '}'
                 ) -join "`r`n"
                 # Back up any pre-existing script with the same name before overwrite.
                 Backup-RunFile -FFUDevelopmentPath $FFUDevelopmentPath -Path $installMSRTPath
@@ -9529,8 +9539,44 @@ if ($InstallApps) {
                 WriteLog "Creating $installODPath"
                 $installODCommand = @(
                     '$oneDriveExePath = Join-Path -Path $env:FFUAppsRoot -ChildPath ''OneDrive\OneDriveSetup.exe'''
-                    '$process = Start-Process -FilePath $oneDriveExePath -ArgumentList ''/allusers'', ''/silent'' -Wait -PassThru'
-                    'Write-Host "OneDrive installer exited with code $($process.ExitCode)."'
+                    '$installedOneDrivePath = ''C:\Program Files\Microsoft OneDrive\OneDrive.exe'''
+                    '$installerVersion = try { (Get-Item -LiteralPath $oneDriveExePath -ErrorAction Stop).VersionInfo.FileVersion } catch { ''unknown'' }'
+                    '$beforeVersion = if (Test-Path -LiteralPath $installedOneDrivePath -PathType Leaf) { try { (Get-Item -LiteralPath $installedOneDrivePath -ErrorAction Stop).VersionInfo.FileVersion } catch { ''unknown'' } } else { ''not installed'' }'
+                    'Write-Host "OneDrive installer version: $installerVersion | Currently installed: $beforeVersion"'
+                    '$process = Start-Process -FilePath $oneDriveExePath -ArgumentList ''/allusers'', ''/silent'' -PassThru'
+                    '$stopwatch = [System.Diagnostics.Stopwatch]::StartNew()'
+                    '$timeoutSeconds = 300'
+                    'while (-not $process.HasExited -and $stopwatch.Elapsed.TotalSeconds -lt $timeoutSeconds) {'
+                    '    Start-Sleep -Seconds 5'
+                    '    $process.Refresh()'
+                    '    if (-not $process.HasExited) {'
+                    '        $activeProcs = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -match ''^OneDrive'' } | ForEach-Object { $_.Name } | Select-Object -Unique)'
+                    '        Write-Host ("OneDriveSetup.exe running ({0:n0}s elapsed). Active OneDrive processes: {1}" -f $stopwatch.Elapsed.TotalSeconds, ($activeProcs -join '', ''))'
+                    '    }'
+                    '}'
+                    'if ($process.HasExited) {'
+                    '    Write-Host ("OneDriveSetup.exe exited with code {0} after {1:n1}s." -f $process.ExitCode, $stopwatch.Elapsed.TotalSeconds)'
+                    '} else {'
+                    '    Write-Warning "OneDriveSetup.exe did not exit within $timeoutSeconds seconds in Audit Mode; stopping lingering setup process and continuing."'
+                    '    Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue'
+                    '}'
+                    '# Stop any auto-launched OneDrive client spawned during Audit Mode before Disk Cleanup / Sysprep'
+                    'Get-Process -Name ''OneDrive'' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue'
+                    '$afterVersion = if (Test-Path -LiteralPath $installedOneDrivePath -PathType Leaf) { try { (Get-Item -LiteralPath $installedOneDrivePath -ErrorAction Stop).VersionInfo.FileVersion } catch { ''unknown'' } } else { ''not installed'' }'
+                    'Write-Host "OneDrive post-install verification: $installedOneDrivePath -> $afterVersion"'
+                    'if ($afterVersion -eq ''not installed'' -or ($installerVersion -ne ''unknown'' -and $afterVersion -ne $installerVersion)) {'
+                    '    Write-Warning "OneDrive post-install version ($afterVersion) differs from installer ($installerVersion). Checking OneDrive setup logs..."'
+                    '    $odLogDirs = @("$env:ProgramData\Microsoft OneDrive\setup\logs", "$env:LOCALAPPDATA\Microsoft\OneDrive\logs\Common")'
+                    '    foreach ($odLogDir in $odLogDirs) {'
+                    '        if (Test-Path -LiteralPath $odLogDir -PathType Container) {'
+                    '            $latestLog = Get-ChildItem -LiteralPath $odLogDir -Filter ''*.log'' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1'
+                    '            if ($null -ne $latestLog) {'
+                    '                Write-Host "--- Tail of $($latestLog.FullName) ---"'
+                    '                Get-Content -LiteralPath $latestLog.FullName -Tail 20 -ErrorAction SilentlyContinue | ForEach-Object { Write-Host $_ }'
+                    '            }'
+                    '        }'
+                    '    }'
+                    '}'
                 ) -join "`r`n"
                 # Back up any pre-existing script with the same name before overwrite.
                 Backup-RunFile -FFUDevelopmentPath $FFUDevelopmentPath -Path $installODPath
