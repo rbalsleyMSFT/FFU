@@ -1515,7 +1515,7 @@ function Get-HPDrivers {
                 WriteLog "Download folder created"
             }
 
-            $extractFolder = "$downloadFolder\$Name\$Version\" + $DriverFileName.TrimEnd('.exe')
+            $extractFolder = "$downloadFolder\$Name\$Version\" + [IO.Path]::GetFileNameWithoutExtension($DriverFileName)
             if (-not $retryModel -and (Test-Path -LiteralPath $extractFolder -PathType Container)) {
                 try { $null = Test-DriverExtractionOutput -Path $extractFolder -ComponentName "$ProductName | $Name $Version"; $successfulPackageCount++; continue }
                 catch { WriteLog "Re-extracting incomplete HP package '$Name': $($_.Exception.Message)" }
@@ -1681,7 +1681,7 @@ function Get-DellDrivers {
                 $downloadFolder = Join-Path $DriversFolder (Join-Path $Model $categorySafe)
                 if (-not (Test-Path $downloadFolder)) { New-Item -Path $downloadFolder -ItemType Directory -Force | Out-Null }
                 $driverFilePath = Join-Path $downloadFolder $pkg.DriverFileName
-                $extractFolder = Join-Path $downloadFolder ($pkg.DriverFileName.TrimEnd($pkg.DriverFileName[-4..-1]))
+                $extractFolder = Join-Path $downloadFolder ([IO.Path]::GetFileNameWithoutExtension($pkg.DriverFileName))
 
                 if (-not $retryModel -and (Test-Path $extractFolder)) {
                     try { $null = Test-DriverExtractionOutput -Path $extractFolder -MinimumBytes 1KB; $successfulPackageCount++; continue }
@@ -1781,7 +1781,7 @@ function Get-DellDrivers {
                 $downloadFolder = Join-Path $DriversFolder (Join-Path $Model $driver.Category)
                 if (-not (Test-Path $downloadFolder)) { New-Item -Path $downloadFolder -ItemType Directory -Force | Out-Null }
                 $driverFilePath = Join-Path $downloadFolder $driver.DriverFileName
-                $extractFolder = Join-Path $downloadFolder ($driver.DriverFileName.TrimEnd($driver.DriverFileName[-4..-1]))
+                $extractFolder = Join-Path $downloadFolder ([IO.Path]::GetFileNameWithoutExtension($driver.DriverFileName))
                 if (-not $retryModel -and (Test-Path -LiteralPath $extractFolder -PathType Container)) {
                     try { $null = Test-DriverExtractionOutput -Path $extractFolder -MinimumBytes 1KB; $successfulPackageCount++; continue }
                     catch { WriteLog "Re-extracting incomplete Dell server package '$($driver.Name)': $($_.Exception.Message)" }
@@ -4907,23 +4907,23 @@ function Confirm-FFUDiskUnencrypted {
             }
             $volume = $volumes[0]
             $volumePath = ([string]$volume.Path).TrimEnd('\')
-            $matches = @($encryptableVolumes | Where-Object {
+            $matchingVolumes = @($encryptableVolumes | Where-Object {
                     -not [string]::IsNullOrWhiteSpace([string]$_.DeviceID) -and
                     ([string]$_.DeviceID).TrimEnd('\') -ieq $volumePath
                 })
             # The BitLocker provider omits EFI and Recovery partitions.
-            if ($matches.Count -eq 0 -and $partitionType -eq $systemType -and $volume.FileSystem -ieq 'FAT32') {
+            if ($matchingVolumes.Count -eq 0 -and $partitionType -eq $systemType -and $volume.FileSystem -ieq 'FAT32') {
                 $checked++
                 continue
             }
-            if ($matches.Count -eq 0 -and $partitionType -eq $recoveryType -and $volume.FileSystem -ieq 'NTFS' -and $signature -eq 'NTFS    ') {
+            if ($matchingVolumes.Count -eq 0 -and $partitionType -eq $recoveryType -and $volume.FileSystem -ieq 'NTFS' -and $signature -eq 'NTFS    ') {
                 $checked++
                 continue
             }
-            if ($matches.Count -ne 1) {
+            if ($matchingVolumes.Count -ne 1) {
                 throw "Unable to determine BitLocker status for working VHDX disk $($Disk.Number), partition $($partition.PartitionNumber), volume '$volumePath'."
             }
-            $status = Invoke-CimMethod -InputObject $matches[0] -MethodName GetConversionStatus -Arguments @{ PrecisionFactor = [uint32]0 } -ErrorAction Stop
+            $status = Invoke-CimMethod -InputObject $matchingVolumes[0] -MethodName GetConversionStatus -Arguments @{ PrecisionFactor = [uint32]0 } -ErrorAction Stop
             if ([uint32]$status.ReturnValue -ne 0) {
                 $code = '0x{0:X8}' -f [uint32]$status.ReturnValue
                 throw "Unable to determine BitLocker conversion status for working VHDX disk $($Disk.Number), partition $($partition.PartitionNumber): $code."

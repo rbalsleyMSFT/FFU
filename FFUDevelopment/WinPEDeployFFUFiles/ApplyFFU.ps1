@@ -1865,9 +1865,9 @@ function Add-DriverProvisioningPackages {
 			catch {
 				$result.Failed++
 				$manifestRoot = $manifestFile.DirectoryName.TrimEnd('\') + '\'
-				foreach ($profile in $profiles) {
-					if ($profile.FullName.StartsWith($manifestRoot, [StringComparison]::OrdinalIgnoreCase)) {
-						$blocked[$profile.FullName] = $_.Exception.Message
+				foreach ($ppkgFile in $profiles) {
+					if ($ppkgFile.FullName.StartsWith($manifestRoot, [StringComparison]::OrdinalIgnoreCase)) {
+						$blocked[$ppkgFile.FullName] = $_.Exception.Message
 					}
 				}
 				WriteLog "Warning: Driver provisioning manifest failed: $($_.Exception.Message)"
@@ -1902,9 +1902,9 @@ function Add-DriverProvisioningPackages {
 		$processed = @{}
 		$destinations = @{}
 		$copyCompanions = {
-			param([IO.FileInfo]$Profile, [bool]$AfterProvisioning)
+			param([IO.FileInfo]$PpkgFile, [bool]$AfterProvisioning)
 
-			foreach ($copy in @($copies[$Profile.FullName])) {
+			foreach ($copy in @($copies[$PpkgFile.FullName])) {
 				if ($null -eq $copy -or $copy.AfterProvisioning -ne $AfterProvisioning) { continue }
 				if ($ownership.Owned.ContainsKey($copy.Source.FullName)) {
 					WriteLog "Companion '$($copy.Source.Name)' is handled by INF '$($ownership.Owned[$copy.Source.FullName])'."
@@ -1921,50 +1921,50 @@ function Add-DriverProvisioningPackages {
 				WriteLog "Copied provisioning companion '$($copy.Source.FullName)' to '$($copy.Target)'. Instruction: $($copy.Instruction)"
 			}
 		}
-		foreach ($profile in $profiles) {
+		foreach ($ppkgFile in $profiles) {
 			try {
-				if ($blocked.ContainsKey($profile.FullName)) { throw "Companion instructions are invalid: $($blocked[$profile.FullName])" }
-				$relativePath = $profile.FullName.Substring($sourceRoot.TrimEnd('\').Length).TrimStart('\')
+				if ($blocked.ContainsKey($ppkgFile.FullName)) { throw "Companion instructions are invalid: $($blocked[$ppkgFile.FullName])" }
+				$relativePath = $ppkgFile.FullName.Substring($sourceRoot.TrimEnd('\').Length).TrimStart('\')
 				$null = Resolve-DriverProvisioningPath -Root $sourceRoot -RelativePath $relativePath
-				$null = Test-DriverProvisioningPackage -Path $profile.FullName
-				if ($ownership.Referenced.ContainsKey($profile.FullName) -and -not $ownership.Owned.ContainsKey($profile.FullName)) {
-					throw "INF '$($ownership.Referenced[$profile.FullName])' references '$($profile.Name)', but its native package could not be verified in the offline driver store."
+				$null = Test-DriverProvisioningPackage -Path $ppkgFile.FullName
+				if ($ownership.Referenced.ContainsKey($ppkgFile.FullName) -and -not $ownership.Owned.ContainsKey($ppkgFile.FullName)) {
+					throw "INF '$($ownership.Referenced[$ppkgFile.FullName])' references '$($ppkgFile.Name)', but its native package could not be verified in the offline driver store."
 				}
-				& $copyCompanions $profile $false
-				if ($ownership.Owned.ContainsKey($profile.FullName)) {
+				& $copyCompanions $ppkgFile $false
+				if ($ownership.Owned.ContainsKey($ppkgFile.FullName)) {
 					$result.InfManaged++
-					WriteLog "Provisioning package '$($profile.Name)' is handled by INF '$($ownership.Owned[$profile.FullName])'."
+					WriteLog "Provisioning package '$($ppkgFile.Name)' is handled by INF '$($ownership.Owned[$ppkgFile.FullName])'."
 				}
 				else {
-					$hash = (Get-FileHash -LiteralPath $profile.FullName -Algorithm SHA256 -ErrorAction Stop).Hash
-					if ($processed.ContainsKey($hash)) { WriteLog "Skipping duplicate provisioning package '$($profile.Name)'." }
+					$hash = (Get-FileHash -LiteralPath $ppkgFile.FullName -Algorithm SHA256 -ErrorAction Stop).Hash
+					if ($processed.ContainsKey($hash)) { WriteLog "Skipping duplicate provisioning package '$($ppkgFile.Name)'." }
 					else {
 						$tempPath = Join-Path $env:TEMP ('FFUPpkg_' + [guid]::NewGuid().ToString('N').Substring(0, 12))
 						[IO.Directory]::CreateDirectory($tempPath) | Out-Null
 						$nativeLogPath = Join-Path $tempPath 'dism.log'
 						# A trailing backslash would escape the closing quote for a drive-root image.
 						$dismImagePath = $imageRoot.TrimEnd('\') + '\.'
-						$arguments = "/Image:`"$dismImagePath`" /Add-ProvisioningPackage /PackagePath:`"$($profile.FullName)`" /LogPath:`"$nativeLogPath`""
-						$catalogPath = [IO.Path]::ChangeExtension($profile.FullName, '.cat')
+						$arguments = "/Image:`"$dismImagePath`" /Add-ProvisioningPackage /PackagePath:`"$($ppkgFile.FullName)`" /LogPath:`"$nativeLogPath`""
+						$catalogPath = [IO.Path]::ChangeExtension($ppkgFile.FullName, '.cat')
 						if (Test-Path -LiteralPath $catalogPath -PathType Leaf) {
 							$null = Resolve-DriverProvisioningPath -Root $sourceRoot -RelativePath $catalogPath.Substring($sourceRoot.TrimEnd('\').Length).TrimStart('\')
 							$arguments += " /CatalogPath:`"$catalogPath`""
 						}
-						WriteLog "Adding standalone provisioning package '$($profile.FullName)'. Command: dism.exe $arguments"
+						WriteLog "Adding standalone provisioning package '$($ppkgFile.FullName)'. Command: dism.exe $arguments"
 						$exitCode = Invoke-Process -FilePath dism.exe -ArgumentList $arguments -IgnoreExitCode -PassThruExitCode -ErrorAction Stop
 						if ($null -eq $exitCode) { throw 'Provisioning servicing did not return an exit code.' }
 						if ($exitCode -notin @(0, 3010)) { throw "Provisioning servicing failed with exit code $exitCode." }
 						$processed[$hash] = $true
 						$result.Serviced++
-						WriteLog "Offline provisioning succeeded for '$($profile.Name)'. ExitCode: $exitCode."
+						WriteLog "Offline provisioning succeeded for '$($ppkgFile.Name)'. ExitCode: $exitCode."
 					}
 				}
-				& $copyCompanions $profile $true
+				& $copyCompanions $ppkgFile $true
 			}
 			catch {
 				$result.Failed++
-				WriteLog "Warning: Provisioning package '$($profile.FullName)' failed: $($_.Exception.Message)"
-				Write-Warning "Provisioning package '$($profile.Name)' failed: $($_.Exception.Message)"
+				WriteLog "Warning: Provisioning package '$($ppkgFile.FullName)' failed: $($_.Exception.Message)"
+				Write-Warning "Provisioning package '$($ppkgFile.Name)' failed: $($_.Exception.Message)"
 				if ($tempPath -and (Test-Path -LiteralPath (Join-Path $tempPath 'dism.log'))) {
 					WriteLog (Get-Content -LiteralPath (Join-Path $tempPath 'dism.log') -Raw -ErrorAction Stop)
 				}
