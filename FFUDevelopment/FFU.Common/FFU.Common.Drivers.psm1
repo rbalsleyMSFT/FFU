@@ -78,6 +78,25 @@ function Resolve-DriverWorkspaceRoot {
 	return $root
 }
 
+function Grant-DriverOperationUserAccess {
+	param(
+		[Parameter(Mandatory)][string]$Path,
+		[Parameter(Mandatory)][string]$UserSid
+	)
+
+	$sid = [Security.Principal.SecurityIdentifier]::new($UserSid)
+	$acl = Get-Acl -LiteralPath $Path -ErrorAction Stop
+	$rule = [Security.AccessControl.FileSystemAccessRule]::new(
+		$sid,
+		[Security.AccessControl.FileSystemRights]::Modify,
+		([Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [Security.AccessControl.InheritanceFlags]::ObjectInherit),
+		[Security.AccessControl.PropagationFlags]::None,
+		[Security.AccessControl.AccessControlType]::Allow
+	)
+	$acl.AddAccessRule($rule)
+	Set-Acl -LiteralPath $Path -AclObject $acl -ErrorAction Stop
+}
+
 function Confirm-DriverOperationActive {
 	param([Parameter(Mandatory)][pscustomobject]$Context)
 
@@ -162,6 +181,11 @@ function New-DriverOperationContext {
 			}
 			New-Item -Path $operationPath -ItemType Directory -ErrorAction Stop | Out-Null
 			$created = $true
+			if ($Purpose -eq 'Download') {
+				# Grant the current user SID explicit inheritable Modify access so OEM extractors
+				# (such as Dell DUP) that de-escalate via a non-admin LUA token can write to output folders.
+				Grant-DriverOperationUserAccess -Path $operationPath -UserSid $ownerSid
+			}
 			break
 		}
 		if (-not $created) {
