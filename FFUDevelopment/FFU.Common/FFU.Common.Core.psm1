@@ -12,7 +12,7 @@ $script:CommonCoreLogFilePath = $null
 # Mutex for log file access
 $script:commonCoreLogMutexName = "Global\FFUCommonCoreLogMutex" # Unique name
 $script:commonCoreLogMutex = New-Object System.Threading.Mutex($false, $script:commonCoreLogMutexName)
-$script:BitsTransferPriority = 'Normal'
+$script:BitsTransferPriority = 'Foreground'
 if (-not [string]::IsNullOrWhiteSpace($env:FFU_BITS_PRIORITY)) {
     $script:BitsTransferPriority = $env:FFU_BITS_PRIORITY
 }
@@ -298,7 +298,7 @@ function Start-BitsTransferWithRetry {
             $Priority = $script:BitsTransferPriority
         }
         else {
-            $Priority = 'Normal'
+            $Priority = 'Foreground'
         }
     }
 
@@ -408,6 +408,46 @@ function Set-Progress {
     WriteLog "[PROGRESS] $Percentage | $Message"
 }
     
+function Wait-FFUFileUnlocked {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [string]$Path,
+        [int]$TimeoutSeconds = 120,
+        [int]$PollIntervalSeconds = 2,
+        [int]$RequiredConsecutiveSuccesses = 2
+    )
+
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        WriteLog "Wait-FFUFileUnlocked: File not found at '$Path'."
+        return $false
+    }
+
+    $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
+    $consecutive = 0
+    $attempts = 0
+    while ([DateTime]::UtcNow -lt $deadline) {
+        $attempts++
+        try {
+            $stream = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+            $stream.Dispose()
+            $consecutive++
+            if ($consecutive -ge $RequiredConsecutiveSuccesses) {
+                WriteLog "Confirmed '$Path' has no active file locks after $attempts check(s)."
+                return $true
+            }
+        }
+        catch {
+            $consecutive = 0
+            WriteLog "Waiting for file lock release on '$Path' (attempt $attempts): $($_.Exception.Message)"
+        }
+        Start-Sleep -Seconds $PollIntervalSeconds
+    }
+
+    WriteLog "Warning: Timed out after ${TimeoutSeconds}s waiting for exclusive access to '$Path'. Continuing."
+    return $false
+}
+
 function ConvertTo-SafeName {
     [CmdletBinding()]
     param(
