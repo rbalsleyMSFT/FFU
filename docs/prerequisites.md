@@ -12,6 +12,12 @@ next_label: Quick Start
 
 If possible, use an unmanaged Windows 11 or Windows Server machine. In some environments we see security software (AV, EDR, Firewall, etc.) get in the way and cause issues with FFU Builder successfully completing a build.
 
+{: .note-title}
+
+> Troubleshooting Managed Hosts (`0x80070013` / VHDX Write-Protected)
+>
+> If creating or servicing the VHDX fails with `The media is write protected. (0x80070013)`, check whether the build host enforces the BitLocker policy **Deny write access to fixed drives not protected by BitLocker** (`HKLM\SYSTEM\CurrentControlSet\Policies\Microsoft\FVE\FDVDenyWriteAccess`) or an EDR/full-disk-encryption policy that locks newly mounted VHDX volumes. Exclude the build host from that BitLocker write-denial policy (or use an unmanaged build machine) and add AV/EDR exclusions for your `FFUDevelopment` folder and `%LOCALAPPDATA%\Temp` (used by DISM during `/Capture-FFU` and `/Optimize-FFU`).
+
 ### Disk space
 
 FFU Builder creates a 50GB dynamic VHDX disk by default which can be configured larger if that's not big enough. When the latest updated Windows media is installed to the VHDX, the VHDX size by itself will be about 15GB or so. If you service the media with the latest CU, that could grow the VHDX by double (~30GB in this case). If you install Office, additional applications, drivers, etc. the VHDX can get large quick. The FFU capture process will compress the size significantly, but between the VHDX size, the Windows media, the application and driver source content, the captured FFU, WinPE, etc. you can easily have over 100GB of used space.

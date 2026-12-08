@@ -38,7 +38,7 @@ For MSI applications, this will include `/i` and the full-path to the MSI file p
 
 ## Source
 
-This is an optional parameter. This is the local source to the content. It is used by the Copy Apps button to copy from the source location to the `$AppsPath\Win32\<Name>` folder. If you don't use the **Copy Apps** button, then you must put the conent in the `$AppsPath` folder manually.
+This is an optional parameter. This is the local source to the content. It is used by the Copy Apps button to copy from the source location to the `$AppsPath\Win32\<Name>` folder. If you don't use the **Copy Apps** button, then you must put the content in the `$AppsPath` folder manually.
 
 ## Additional Exit Codes
 
@@ -76,6 +76,28 @@ Below is the `UserAppList.json` of Chrome and Firefox using the example above.
   }
 ]
 ```
+
+## Running Individual PowerShell Scripts
+
+If you have multiple PowerShell scripts you want to run individually during VM orchestration without duplicating the entire folder via **Copy Apps**, place them directly in a subfolder under your configured `$AppsPath` (for example `C:\FFUDevelopment\Apps\Scripts`):
+
+```text
+Apps\
+    Scripts\
+        Set-DefaultUserCustomizations.ps1
+        Remove-BuiltinAppx.ps1
+```
+
+Then create a separate BYO App entry for each script and leave **Source** empty:
+
+| Field | Value |
+|---|---|
+| Name | `Customization Script` |
+| Command Line | `powershell.exe` |
+| Arguments | `-NoProfile -ExecutionPolicy Bypass -File "%FFUAppsRoot%\Scripts\Set-DefaultUserCustomizations.ps1"` |
+| Source | *(Leave empty)* |
+
+Repeat for each additional script with a unique **Name** and **Priority**, then click **Save UserAppList.json**. You do **not** need to click **Copy Apps** because everything under `$AppsPath` is automatically included in `Apps.iso`, and `%FFUAppsRoot%` resolves to the mounted Apps ISO root in the VM.
 
 ## Import UserAppList.json
 
