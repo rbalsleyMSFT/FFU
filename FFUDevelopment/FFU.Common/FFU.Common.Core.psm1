@@ -309,7 +309,10 @@ function Start-BitsTransferWithRetry {
     $attempt = 0
     $lastError = $null
     $notLoggedOnHResult = [int]0x800704dd
+    $muiCacheHResult = [int]0x80073b01
+    $timeoutHResult = [int]0x800705b4
     $fallbackTriggered = $false
+    $isHttpSource = $Source -match '^https?://'
 
     while ($attempt -lt $Retries -and -not $fallbackTriggered) {
         $OriginalVerbosePreference = $VerbosePreference
@@ -334,15 +337,21 @@ function Start-BitsTransferWithRetry {
             if ($null -ne $lastError.Exception) {
                 $hResult = $lastError.Exception.HResult
             }
-            $needsHttpFallback = $false
-            if ($hResult -eq $notLoggedOnHResult) {
-                $needsHttpFallback = $true
+            $fallbackReason = $null
+            if ($hResult -eq $notLoggedOnHResult -or $errorMessage -match '0x800704DD' -or $errorMessage -match 'not.*logged on to the network') {
+                $fallbackReason = 'the current session is not logged on to the network'
             }
-            elseif ($errorMessage -match '0x800704DD' -or $errorMessage -match 'not.*logged on to the network') {
-                $needsHttpFallback = $true
+            elseif ($isHttpSource -and ($hResult -eq $muiCacheHResult -or $errorMessage -match '0x80073B01' -or $errorMessage -match 'MUI entry')) {
+                $fallbackReason = 'BITS returned an opaque MUI error (0x80073B01)'
             }
-            if ($needsHttpFallback) {
-                WriteLog "BITS cannot download $Source because the current session is not logged on to the network. Falling back to Invoke-WebRequest."
+            elseif ($isHttpSource -and ($hResult -eq $timeoutHResult -or $errorMessage -match 'timed out')) {
+                $fallbackReason = 'BITS timed out'
+            }
+            elseif ($isHttpSource -and $attempt -ge $Retries) {
+                $fallbackReason = "BITS failed after $attempt attempt(s)"
+            }
+            if ($null -ne $fallbackReason) {
+                WriteLog "BITS cannot download $Source because $fallbackReason. Falling back to Invoke-WebRequest."
                 $fallbackTriggered = $true
                 break
             }
@@ -380,7 +389,17 @@ function Start-BitsTransferWithRetry {
             catch {
                 $lastError = $_
                 WriteLog "HTTP fallback attempt $httpAttempt of $remainingAttempts failed to download $Source. Error: $($lastError.Exception.Message)."
-                Start-Sleep -Seconds (1 * $httpAttempt)
+                $httpStatusCode = $null
+                if ($null -ne $lastError.Exception -and $lastError.Exception.PSObject.Properties['Response'] -and $null -ne $lastError.Exception.Response -and $lastError.Exception.Response.PSObject.Properties['StatusCode']) {
+                    $httpStatusCode = [int]$lastError.Exception.Response.StatusCode
+                }
+                # Do not retry permanent client errors (such as 404 Not Found or 403 Forbidden).
+                if ($null -ne $httpStatusCode -and $httpStatusCode -ge 400 -and $httpStatusCode -lt 500 -and $httpStatusCode -notin @(408, 429)) {
+                    break
+                }
+                if ($httpAttempt -lt $remainingAttempts) {
+                    Start-Sleep -Seconds (1 * $httpAttempt)
+                }
             }
             finally {
                 if (Get-Variable -Name 'OriginalProgressPreference' -ErrorAction SilentlyContinue) {
