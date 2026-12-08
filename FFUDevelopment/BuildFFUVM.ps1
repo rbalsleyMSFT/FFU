@@ -2381,6 +2381,30 @@ function Get-ODTURL {
     }
 }
 
+function Write-OfficeOrchestrationScript {
+    if ((Get-Variable -Name 'OfficeConfigXMLFile' -ErrorAction SilentlyContinue) -and -not([string]::IsNullOrEmpty($OfficeConfigXMLFile))) {
+        $script:OfficeInstallXML = Split-Path -Path $OfficeConfigXMLFile -Leaf
+        WriteLog "A custom Office configuration file was specified. Using '$($script:OfficeInstallXML)' for installation."
+    }
+
+    WriteLog "Creating $orchestrationpath\Install-Office.ps1"
+    $installOfficePath = Join-Path -Path $orchestrationpath -ChildPath "Install-Office.ps1"
+    $escapedOfficeXml = $OfficeInstallXML -replace "'", "''"
+    $installOfficeCommand = @(
+        '$officeSetupPath = Join-Path -Path $env:FFUAppsRoot -ChildPath ''Office\setup.exe'''
+        "`$officeXmlPath = Join-Path -Path `$env:FFUAppsRoot -ChildPath 'Office\$escapedOfficeXml'"
+        '$process = Start-Process -FilePath $officeSetupPath -ArgumentList "/configure `"$officeXmlPath`"" -Wait -PassThru'
+        'Write-Host "Microsoft 365 Apps/Office setup exited with code $($process.ExitCode)."'
+        'if ($process.ExitCode -notin @(0, 3010)) {'
+        '    throw "Microsoft 365 Apps/Office installation failed with exit code $($process.ExitCode)."'
+        '}'
+    ) -join "`r`n"
+    # Back up any pre-existing script with the same name before overwrite.
+    Backup-RunFile -FFUDevelopmentPath $FFUDevelopmentPath -Path $installOfficePath
+    Set-Content -Path $installOfficePath -Value $installOfficeCommand -Force
+    WriteLog "Install-Office.ps1 created successfully at $installOfficePath"
+}
+
 function Get-Office {
     # If a custom Office Config XML is provided via config file, use its filename for the installation.
     # The UI script is responsible for copying the file itself to the OfficePath.
@@ -2399,7 +2423,7 @@ function Get-Office {
 
     # Extract ODT
     WriteLog "Extracting ODT to $OfficePath"
-    Invoke-Process $ODTInstallFile "/extract:$OfficePath /quiet" | Out-Null
+    Invoke-Process $ODTInstallFile "/extract:`"$OfficePath`" /quiet" | Out-Null
 
     # Run setup.exe with config.xml and modify xml file to download to $OfficePath
     $xmlContent = [xml](Get-Content $OfficeDownloadXML)
@@ -2409,7 +2433,7 @@ function Get-Office {
     $xmlContent.Save($OfficeDownloadXML)
     Mark-DownloadInProgress -FFUDevelopmentPath $FFUDevelopmentPath -TargetPath $OfficePath
     WriteLog "Downloading M365 Apps/Office to $OfficePath"
-    Invoke-Process $OfficePath\setup.exe "/download $OfficeDownloadXML" | Out-Null
+    Invoke-Process "$OfficePath\setup.exe" "/download `"$OfficeDownloadXML`"" | Out-Null
     Clear-DownloadInProgress -FFUDevelopmentPath $FFUDevelopmentPath -TargetPath $OfficePath
 
     WriteLog "Cleaning up ODT default config files"
@@ -2417,14 +2441,7 @@ function Get-Office {
     Remove-Item -Path "$OfficePath\configuration*" -Force
 
     #Create Install-Office.ps1 in $orchestrationpath
-    WriteLog "Creating $orchestrationpath\Install-Office.ps1"   
-    $installOfficePath = Join-Path -Path $orchestrationpath -ChildPath "Install-Office.ps1"
-    # Create the Install-Office.ps1 file
-    $installOfficeCommand = "& `"`$env:FFUAppsRoot\Office\setup.exe`" /configure `"`$env:FFUAppsRoot\Office\$OfficeInstallXML`""
-    # Back up any pre-existing script with the same name before overwrite.
-    Backup-RunFile -FFUDevelopmentPath $FFUDevelopmentPath -Path $installOfficePath
-    Set-Content -Path $installOfficePath -Value $installOfficeCommand -Force
-    WriteLog "Install-Office.ps1 created successfully at $installOfficePath"
+    Write-OfficeOrchestrationScript
 
     #Remove the ODT setup file
     WriteLog "Removing ODT setup file"
@@ -9286,11 +9303,12 @@ if ($InstallApps) {
                 #Check if Office has already been downloaded, if so, skip download
                 WriteLog 'Checking for M365 Apps/Office download'
                 $officeDataFolder = "$AppsPath\Office\Office\Data"
-                if (Test-Path -Path $officeDataFolder) {
+                if ((Test-Path -Path $officeDataFolder) -and (Test-Path -Path "$OfficePath\setup.exe" -PathType Leaf)) {
                     # Check the size of the $officeDataFolder folder
                     $OfficeSize = (Get-ChildItem -Path $officeDataFolder -Recurse | Measure-Object -Property Length -Sum).Sum
                     if ($OfficeSize -gt 1MB) {
                         WriteLog "Found Office download in $officeDataFolder, skipping download"
+                        Write-OfficeOrchestrationScript
                     }
                     else {
                         WriteLog 'Downloading M365 Apps/Office'
@@ -9311,12 +9329,21 @@ if ($InstallApps) {
             if ($UpdateLatestDefender) {
                 # Check if Defender has already been downloaded, if so, skip download
                 WriteLog "`$UpdateLatestDefender is set to true, checking for latest Defender Platform and Security updates"
+                $defenderDownloadedFiles = @()
+                $DefenderDownloaded = $false
                 if (Test-Path -Path $DefenderPath) {
                     # Check the size of the $DefenderPath folder
                     $DefenderSize = (Get-ChildItem -Path $DefenderPath -Recurse | Measure-Object -Property Length -Sum).Sum
-                    if ($DefenderSize -gt 1MB) {
+                    $cachedDefenderExes = @(Get-ChildItem -Path $DefenderPath -Filter '*.exe' -File -ErrorAction SilentlyContinue)
+                    if ($DefenderSize -gt 1MB -and $cachedDefenderExes.Count -gt 0) {
                         WriteLog "Found Defender download in $DefenderPath, skipping download"
                         $DefenderDownloaded = $true
+                        $defenderDownloadedFiles = @(
+                            $cachedDefenderExes | Where-Object { $_.Name -ine 'mpam-fe.exe' } | Sort-Object Name | ForEach-Object { $_.Name }
+                        )
+                        if ($cachedDefenderExes | Where-Object { $_.Name -ieq 'mpam-fe.exe' }) {
+                            $defenderDownloadedFiles += 'mpam-fe.exe'
+                        }
                     }
                 }
                 if (-not $DefenderDownloaded) {
@@ -9335,18 +9362,12 @@ if ($InstallApps) {
                         }
                     )
 
-                    # Add 30 second delay to allow for Windows Security Platform to install
-                    # I suspect this is related to AppxSVC not being immediately ready when booting to audit mode
-                    # Long-term solution would be the check for AppxSVC being started, but for now the 30 second sleep seems to work consistently
-                    $installDefenderCommand = "Start-Sleep -Seconds 30`r`n"
-
                     # Download each update
                     foreach ($update in $defenderUpdates) {
                         WriteLog "Searching for $($update.Name) from Microsoft Update Catalog and saving to $DefenderPath"
                         $KBFilePath = Save-KB -Name $update.Name -Path $DefenderPath
                         WriteLog "Latest $($update.Description) saved to $DefenderPath\$KBFilePath"
-                        # Add the KB file path to the installDefenderCommand
-                        $installDefenderCommand += "& `"`$env:FFUAppsRoot\Defender\$KBFilePath`"`r`n"
+                        $defenderDownloadedFiles += $KBFilePath
                     }
                 
                     # Download latest Defender Definitions
@@ -9362,37 +9383,53 @@ if ($InstallApps) {
                         WriteLog "Defender definitions URL is $DefenderDefURL"
                         Start-BitsTransferWithRetry -Source $DefenderDefURL -Destination "$DefenderPath\mpam-fe.exe"
                         WriteLog "Defender Definitions downloaded to $DefenderPath\mpam-fe.exe"
-                        $installDefenderCommand += "& `"`$env:FFUAppsRoot\Defender\mpam-fe.exe`""
+                        $defenderDownloadedFiles += 'mpam-fe.exe'
                     }
                     catch {
                         Write-Host "Downloading Defender Definitions Failed"
                         WriteLog "Downloading Defender Definitions Failed with error $_"
                         throw $_
                     }
+                }
 
-                    # Create Update-Defender.ps1
-                    WriteLog "Creating $installDefenderPath"
-                    # Back up any pre-existing script with the same name before overwrite.
-                    Backup-RunFile -FFUDevelopmentPath $FFUDevelopmentPath -Path $installDefenderPath
-                    Set-Content -Path $installDefenderPath -Value $installDefenderCommand -Force
-                    if (Test-Path -Path $installDefenderPath) {
-                        WriteLog "$installDefenderPath created successfully"
-                    }
-                    else {
-                        WriteLog "$installDefenderPath failed to create"
-                        throw "$installDefenderPath failed to create"
-                    }
+                # Create Update-Defender.ps1 (always regenerate so cached binaries still get a current script)
+                # Add 30 second delay to allow for Windows Security Platform to install
+                # I suspect this is related to AppxSVC not being immediately ready when booting to audit mode
+                # Long-term solution would be the check for AppxSVC being started, but for now the 30 second sleep seems to work consistently
+                $defenderScriptLines = [System.Collections.Generic.List[string]]::new()
+                $defenderScriptLines.Add('Start-Sleep -Seconds 30')
+                foreach ($defenderExe in $defenderDownloadedFiles) {
+                    $escapedDefenderExe = $defenderExe -replace "'", "''"
+                    $defenderScriptLines.Add("`$defenderExePath = Join-Path -Path `$env:FFUAppsRoot -ChildPath 'Defender\$escapedDefenderExe'")
+                    $defenderScriptLines.Add('$process = Start-Process -FilePath $defenderExePath -Wait -PassThru')
+                    $defenderScriptLines.Add("Write-Host `"Defender update '$escapedDefenderExe' exited with code `$(`$process.ExitCode).`"")
+                }
+                $installDefenderCommand = $defenderScriptLines -join "`r`n"
+                WriteLog "Creating $installDefenderPath"
+                # Back up any pre-existing script with the same name before overwrite.
+                Backup-RunFile -FFUDevelopmentPath $FFUDevelopmentPath -Path $installDefenderPath
+                Set-Content -Path $installDefenderPath -Value $installDefenderCommand -Force
+                if (Test-Path -Path $installDefenderPath) {
+                    WriteLog "$installDefenderPath created successfully"
+                }
+                else {
+                    WriteLog "$installDefenderPath failed to create"
+                    throw "$installDefenderPath failed to create"
                 }
             }
             # Download latest MSRT
             if ($UpdateLatestMSRT) {
                 WriteLog "`$UpdateLatestMSRT is set to true, checking for latest Windows Malicious Software Removal Tool"
                 # Check if MSRT has already been downloaded, if so, skip download
+                $MSRTDownloaded = $false
+                $MSRTFileName = $null
                 if (Test-Path -Path $MSRTPath) {
                     # Check the size of the $MSRTPath folder
                     $MSRTSize = (Get-ChildItem -Path $MSRTPath -Recurse | Measure-Object -Property Length -Sum).Sum
-                    if ($MSRTSize -gt 1MB) {
+                    $cachedMsrtExe = Get-ChildItem -Path $MSRTPath -Filter '*.exe' -File -ErrorAction SilentlyContinue | Select-Object -First 1
+                    if ($MSRTSize -gt 1MB -and $null -ne $cachedMsrtExe) {
                         WriteLog "Found MSRT download in $MSRTPath, skipping download"
+                        $MSRTFileName = $cachedMsrtExe.Name
                         $MSRTDownloaded = $true
                     }
                 }
@@ -9426,30 +9463,36 @@ if ($InstallApps) {
                     WriteLog "Getting Windows Malicious Software Removal Tool URL"
                     $MSRTFileName = Save-KB -Name $Name -Path $MSRTPath
                     WriteLog "Latest Windows Malicious Software Removal Tool saved to $MSRTPath\$MSRTFileName"
-                
-                    # Create Update-MSRT.ps1
-                    $installMSRTPath = Join-Path -Path $orchestrationPath -ChildPath "Update-MSRT.ps1"
-                    WriteLog "Creating $installMSRTPath"
-                    $installMSRTCommand = "& `"`$env:FFUAppsRoot\MSRT\$MSRTFileName`" /quiet"
-                    # Back up any pre-existing script with the same name before overwrite.
-                    Backup-RunFile -FFUDevelopmentPath $FFUDevelopmentPath -Path $installMSRTPath
-                    Set-Content -Path $installMSRTPath -Value $installMSRTCommand -Force
-                    # Validate that the file created successfully
-                    if (Test-Path -Path $installMSRTPath) {
-                        WriteLog "$installMSRTPath created successfully"
-                    }
-                    else {
-                        WriteLog "$installMSRTPath failed to create"
-                        throw "$installMSRTPath failed to create"
-                    }
-                }   
+                }
+
+                # Create Update-MSRT.ps1 (always regenerate so cached binaries still get a current script)
+                $installMSRTPath = Join-Path -Path $orchestrationPath -ChildPath "Update-MSRT.ps1"
+                WriteLog "Creating $installMSRTPath"
+                $escapedMsrtFile = $MSRTFileName -replace "'", "''"
+                $installMSRTCommand = @(
+                    "`$msrtExePath = Join-Path -Path `$env:FFUAppsRoot -ChildPath 'MSRT\$escapedMsrtFile'"
+                    '$process = Start-Process -FilePath $msrtExePath -ArgumentList ''/quiet'' -Wait -PassThru'
+                    'Write-Host "MSRT installer exited with code $($process.ExitCode)."'
+                ) -join "`r`n"
+                # Back up any pre-existing script with the same name before overwrite.
+                Backup-RunFile -FFUDevelopmentPath $FFUDevelopmentPath -Path $installMSRTPath
+                Set-Content -Path $installMSRTPath -Value $installMSRTCommand -Force
+                # Validate that the file created successfully
+                if (Test-Path -Path $installMSRTPath) {
+                    WriteLog "$installMSRTPath created successfully"
+                }
+                else {
+                    WriteLog "$installMSRTPath failed to create"
+                    throw "$installMSRTPath failed to create"
+                }
             }
 
             #Download and Install OneDrive Per Machine
             if ($UpdateOneDrive) {
                 WriteLog "`$UpdateOneDrive is set to true, checking for latest OneDrive client"
                 # Check if OneDrive has already been downloaded, if so, skip download
-                if (Test-Path -Path $OneDrivePath) {
+                $OneDriveDownloaded = $false
+                if (Test-Path -Path "$OneDrivePath\OneDriveSetup.exe" -PathType Leaf) {
                     # Check the size of the $OneDrivePath folder
                     $OneDriveSize = (Get-ChildItem -Path $OneDrivePath -Recurse | Measure-Object -Property Length -Sum).Sum
                     if ($OneDriveSize -gt 1MB) {
@@ -9479,35 +9522,44 @@ if ($InstallApps) {
                         WriteLog "Downloading OneDrive client Failed with error $_"
                         throw $_
                     }
-
-                    # Create Update-OneDrive.ps1
-                    $installODPath = Join-Path -Path $orchestrationPath -ChildPath "Update-OneDrive.ps1"
-                    WriteLog "Creating $installODPath"
-                    $installODCommand = "& `"`$env:FFUAppsRoot\OneDrive\OneDriveSetup.exe`" /allusers /silent"
-                    # Back up any pre-existing script with the same name before overwrite.
-                    Backup-RunFile -FFUDevelopmentPath $FFUDevelopmentPath -Path $installODPath
-                    Set-Content -Path $installODPath -Value $installODCommand -Force
-                    # Validate that the file created successfully
-                    if (Test-Path -Path $installODPath) {
-                        WriteLog "$installODPath created successfully"
-                    }
-                    else {
-                        WriteLog "$installODPath failed to create"
-                        throw "$installODPath failed to create"
-                    }
                 }
-               
+
+                # Create Update-OneDrive.ps1 (always regenerate so cached binaries still get a current script)
+                $installODPath = Join-Path -Path $orchestrationPath -ChildPath "Update-OneDrive.ps1"
+                WriteLog "Creating $installODPath"
+                $installODCommand = @(
+                    '$oneDriveExePath = Join-Path -Path $env:FFUAppsRoot -ChildPath ''OneDrive\OneDriveSetup.exe'''
+                    '$process = Start-Process -FilePath $oneDriveExePath -ArgumentList ''/allusers'', ''/silent'' -Wait -PassThru'
+                    'Write-Host "OneDrive installer exited with code $($process.ExitCode)."'
+                ) -join "`r`n"
+                # Back up any pre-existing script with the same name before overwrite.
+                Backup-RunFile -FFUDevelopmentPath $FFUDevelopmentPath -Path $installODPath
+                Set-Content -Path $installODPath -Value $installODCommand -Force
+                # Validate that the file created successfully
+                if (Test-Path -Path $installODPath) {
+                    WriteLog "$installODPath created successfully"
+                }
+                else {
+                    WriteLog "$installODPath failed to create"
+                    throw "$installODPath failed to create"
+                }
             }
 
             #Download and Install Edge Stable
             if ($UpdateEdge) {
                 WriteLog "`$UpdateEdge is set to true, checking for latest Edge Stable $WindowsArch release"
                 # Check if Edge has already been downloaded, if so, skip download
+                $EdgeDownloaded = $false
+                $EdgeMSIFileName = "MicrosoftEdgeEnterprise$WindowsArch.msi"
                 if (Test-Path -Path $EdgePath) {
                     # Check the size of the $EdgePath folder
                     $EdgeSize = (Get-ChildItem -Path $EdgePath -Recurse | Measure-Object -Property Length -Sum).Sum
-                    if ($EdgeSize -gt 1MB) {
+                    $cachedEdgeMsi = Get-ChildItem -Path $EdgePath -Filter '*.msi' -File -ErrorAction SilentlyContinue |
+                        Sort-Object { $_.Name -ine $EdgeMSIFileName }, Name |
+                        Select-Object -First 1
+                    if ($EdgeSize -gt 1MB -and $null -ne $cachedEdgeMsi) {
                         WriteLog "Found Edge download in $EdgePath, skipping download"
+                        $EdgeMSIFileName = $cachedEdgeMsi.Name
                         $EdgeDownloaded = $true
                     }
                 }
@@ -9525,34 +9577,40 @@ if ($InstallApps) {
                     WriteLog "Latest Edge Stable $WindowsArch release saved to $EdgeCABFilePath"
                 
                     #Extract Edge cab file to same folder as $EdgeFilePath
-                    $EdgeMSIFileName = "MicrosoftEdgeEnterprise$WindowsArch.msi"
                     $EdgeFullFilePath = "$EdgePath\$EdgeMSIFileName"
                     WriteLog "Expanding $EdgeCABFilePath"
-                    Invoke-Process Expand "$EdgeCABFilePath -F:*.msi $EdgeFullFilePath" | Out-Null
+                    Invoke-Process Expand "`"$EdgeCABFilePath`" -F:*.msi `"$EdgeFullFilePath`"" | Out-Null
                     WriteLog "Expansion complete"
 
                     #Remove Edge CAB file
                     WriteLog "Removing $EdgeCABFilePath"
                     Remove-Item -Path $EdgeCABFilePath -Force
                     WriteLog "Removal complete"
-
-                    # Create Update-Edge.ps1
-                    $installEdgePath = Join-Path -Path $orchestrationPath -ChildPath "Update-Edge.ps1"
-                    WriteLog "Creating $installEdgePath"
-                    $installEdgeCommand = "& `"`$env:FFUAppsRoot\Edge\$EdgeMSIFileName`" /quiet /norestart"
-                    # Back up any pre-existing script with the same name before overwrite.
-                    Backup-RunFile -FFUDevelopmentPath $FFUDevelopmentPath -Path $installEdgePath
-                    Set-Content -Path $installEdgePath -Value $installEdgeCommand -Force
-                    # Validate that the file created successfully
-                    if (Test-Path -Path $installEdgePath) {
-                        WriteLog "$installEdgePath created successfully"
-                    }
-                    else {
-                        WriteLog "$installEdgePath failed to create"
-                        throw "$installEdgePath failed to create"
-                    }
                 }
-                        
+
+                # Create Update-Edge.ps1 (always regenerate and invoke msiexec synchronously so Sysprep/cleanup cannot race with Edge MSI installation)
+                $installEdgePath = Join-Path -Path $orchestrationPath -ChildPath "Update-Edge.ps1"
+                WriteLog "Creating $installEdgePath"
+                $escapedEdgeMsi = $EdgeMSIFileName -replace "'", "''"
+                $installEdgeCommand = @(
+                    "`$edgeMsiPath = Join-Path -Path `$env:FFUAppsRoot -ChildPath 'Edge\$escapedEdgeMsi'"
+                    '$process = Start-Process -FilePath ''msiexec.exe'' -ArgumentList "/i `"$edgeMsiPath`" /qn /norestart" -Wait -PassThru'
+                    'Write-Host "Microsoft Edge installer exited with code $($process.ExitCode)."'
+                    'if ($process.ExitCode -notin @(0, 3010, 1641)) {'
+                    '    throw "Microsoft Edge installation failed with exit code $($process.ExitCode)."'
+                    '}'
+                ) -join "`r`n"
+                # Back up any pre-existing script with the same name before overwrite.
+                Backup-RunFile -FFUDevelopmentPath $FFUDevelopmentPath -Path $installEdgePath
+                Set-Content -Path $installEdgePath -Value $installEdgeCommand -Force
+                # Validate that the file created successfully
+                if (Test-Path -Path $installEdgePath) {
+                    WriteLog "$installEdgePath created successfully"
+                }
+                else {
+                    WriteLog "$installEdgePath failed to create"
+                    throw "$installEdgePath failed to create"
+                }
             }
         
             # Process AppsScriptVariables - Create json file
