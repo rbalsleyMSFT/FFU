@@ -141,15 +141,21 @@ function Invoke-Process {
             # Start the process
             $p.Start() | Out-Null
             
-            # Read output and error streams
-            $cmdOutput = $p.StandardOutput.ReadToEnd()
-            $cmdError = $p.StandardError.ReadToEnd()
+            # Read output and error streams asynchronously to prevent pipe buffer deadlocks
+            $stdOutTask = $p.StandardOutput.ReadToEndAsync()
+            $stdErrTask = $p.StandardError.ReadToEndAsync()
             
             if ($Wait) {
                 $p.WaitForExit()
+                $cmdOutput = $stdOutTask.GetAwaiter().GetResult()
+                $cmdError = $stdErrTask.GetAwaiter().GetResult()
+            }
+            else {
+                $cmdOutput = ''
+                $cmdError = ''
             }
             
-            $exitCode = $p.ExitCode
+            $exitCode = if ($Wait) { $p.ExitCode } else { 0 }
             # An exit code of 0 is always a success
             if ($exitCode -ne 0) {
                 # If IgnoreNonZeroExitCodes is true, treat any non-zero exit code as a success
@@ -312,8 +318,10 @@ function Install-Applications {
             # Check for and parse AdditionalExitCodes
             $additionalSuccessCodes = @()
             if ($app.PSObject.Properties['AdditionalExitCodes'] -and -not [string]::IsNullOrWhiteSpace($app.AdditionalExitCodes)) {
-                $additionalSuccessCodes = $app.AdditionalExitCodes -split ',' | ForEach-Object { $_.Trim() }
-                Write-Host "Additional success exit codes for $($app.Name): $($additionalSuccessCodes -join ', ')"
+                $additionalSuccessCodes = @($app.AdditionalExitCodes -split ',' | ForEach-Object { $_.Trim() } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+                if ($additionalSuccessCodes.Count -gt 0) {
+                    Write-Host "Additional success exit codes for $($app.Name): $($additionalSuccessCodes -join ', ')"
+                }
             }
 
             # Check for IgnoreNonZeroExitCodes
@@ -343,7 +351,6 @@ function Install-Applications {
         }
         catch {
             Write-Error "Error occurred while installing $($app.Name): $_"
-            Read-Host "An error occurred, and the script cannot continue. Press Enter to exit."
             throw $_
         }
     }

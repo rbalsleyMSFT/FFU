@@ -233,35 +233,37 @@ foreach ($appFolder in Get-ChildItem -Path $basePath -Directory) {
         Write-Host "No actual package dependencies listed in manifest for '$($appFolder.Name)'. Proceeding without dependency resolution."
     }
 
-    # Build the DISM command
+    # Build the DISM argument array (pass directly to DISM.exe without Invoke-Expression)
     $dismParams = @(
         "/Online"
         "/Add-ProvisionedAppxPackage"
-        "/PackagePath:`"$($mainPackage.FullName)`""
+        "/PackagePath:$($mainPackage.FullName)"
         "/Region:all"
         # "/StubPackageOption:installfull"
     )
 
     # Add resolved dependencies, ensuring no duplicates
     $resolvedDependencyPaths.ToArray() | Select-Object -Unique | ForEach-Object {
-        $dismParams += "/DependencyPackagePath:`"$_`""
+        $dismParams += "/DependencyPackagePath:$_"
     }
 
     # Find and add the license file, or skip if not found
     $licenseFile = Get-ChildItem -Path $appFolder.FullName -Filter "*.xml" -File | Select-Object -First 1
     if ($licenseFile) {
-        $dismParams += "/LicensePath:`"$($licenseFile.FullName)`""
+        $dismParams += "/LicensePath:$($licenseFile.FullName)"
     } else {
         $dismParams += "/SkipLicense"
     }
 
-    # Execute the DISM command
-    $dismCommand = "DISM.exe " + ($dismParams -join " ")
+    # Execute the DISM command directly and verify its exit code
     Write-Host "Constructed DISM command:"
-    Write-Output $dismCommand
+    Write-Output ("DISM.exe " + (($dismParams | ForEach-Object { if ($_ -match '\s') { "`"$_`"" } else { $_ } }) -join " "))
     
     try {
-        Invoke-Expression -Command $dismCommand -ErrorAction Stop
+        & DISM.exe @dismParams
+        if ($LASTEXITCODE -ne 0) {
+            throw "DISM.exe exited with code $LASTEXITCODE."
+        }
         Write-Host "Successfully installed $($mainPackage.Name)."
     } catch {
         Write-Error "DISM command failed for $($mainPackage.Name). Error: $($_.Exception.Message)"
