@@ -408,6 +408,72 @@ function Set-Progress {
     WriteLog "[PROGRESS] $Percentage | $Message"
 }
     
+function Test-FFUUnsupportedMsixPowerShell {
+    [CmdletBinding()]
+    param(
+        [string]$PSHomePath = $PSHOME,
+        [string]$MsiPwshPath = 'C:\Program Files\PowerShell\7\pwsh.exe'
+    )
+
+    $isMsix = -not [string]::IsNullOrWhiteSpace($PSHomePath) -and ($PSHomePath -match '(?i)\\WindowsApps\\')
+    $msiInstalled = -not [string]::IsNullOrWhiteSpace($MsiPwshPath) -and (Test-Path -LiteralPath $MsiPwshPath -PathType Leaf)
+    $message = ''
+
+    if ($isMsix) {
+        if ($msiInstalled) {
+            $message = @(
+                "FFU Builder is running inside the MSIX/Store edition of PowerShell ($PSHomePath), which is known to break DISM servicing (0x80040154) and cause WPF UI freezes."
+                ""
+                "An MSI installation of PowerShell 7 was detected at '$MsiPwshPath'. Launch FFU Builder from an elevated MSI PowerShell shell instead:"
+                "  & `"$MsiPwshPath`" -NoProfile -ExecutionPolicy Bypass"
+            ) -join [Environment]::NewLine
+        }
+        else {
+            $message = @(
+                "FFU Builder is running inside the MSIX/Store edition of PowerShell ($PSHomePath), which is known to break DISM servicing (0x80040154) and cause WPF UI freezes (including PowerShell 7.7 MSIX)."
+                ""
+                "Install the MSI (WiX) edition of PowerShell 7.6 and launch FFU Builder from 'C:\Program Files\PowerShell\7\pwsh.exe':"
+                "  winget install --id Microsoft.PowerShell --version 7.6.10 --source winget --installer-type wix"
+            ) -join [Environment]::NewLine
+        }
+    }
+
+    return [PSCustomObject]@{
+        IsMsix       = $isMsix
+        PSHome       = $PSHomePath
+        MsiPwshPath  = $MsiPwshPath
+        MsiInstalled = $msiInstalled
+        Message      = $message
+    }
+}
+
+function Test-FFUBitLockerDenyWriteAccess {
+    [CmdletBinding()]
+    param(
+        [string]$RegistryPath = 'HKLM:\SYSTEM\CurrentControlSet\Policies\Microsoft\FVE'
+    )
+
+    $isBlocked = $false
+    $message = ''
+    try {
+        if (Test-Path -LiteralPath $RegistryPath) {
+            $val = Get-ItemPropertyValue -LiteralPath $RegistryPath -Name 'FDVDenyWriteAccess' -ErrorAction SilentlyContinue
+            if ($val -eq 1) {
+                $isBlocked = $true
+                $message = "Host BitLocker policy 'Deny write access to fixed drives not protected by BitLocker' ($RegistryPath\FDVDenyWriteAccess = 1) is enabled. This blocks DISM from writing to newly mounted VHDX volumes with error 0x80070013 ('The media is write protected'). Exclude this build host from that BitLocker policy or build on an unmanaged machine."
+            }
+        }
+    }
+    catch {
+        # Non-fatal if policy key is absent or unreadable
+    }
+
+    return [PSCustomObject]@{
+        IsBlocked = $isBlocked
+        Message   = $message
+    }
+}
+
 function ConvertTo-SafeName {
     [CmdletBinding()]
     param(

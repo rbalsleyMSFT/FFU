@@ -561,6 +561,18 @@ if ($moduleInfo) {
     & $moduleInfo { $script:VerbosePreference = $args[0] } $VerbosePreference | Out-Null
 }
 
+# Fail fast on unsupported host environments before downloading media or creating VHDX files
+if (-not $Cleanup) {
+    $msixHostCheck = Test-FFUUnsupportedMsixPowerShell
+    if ($msixHostCheck.IsMsix) {
+        throw $msixHostCheck.Message
+    }
+    $bitLockerWriteCheck = Test-FFUBitLockerDenyWriteAccess
+    if ($bitLockerWriteCheck.IsBlocked) {
+        throw $bitLockerWriteCheck.Message
+    }
+}
+
 # If a config file is specified and it exists, load it
 if ($ConfigFile -and (Test-Path -Path $ConfigFile)) {
     $configData = Get-Content $ConfigFile -Raw | ConvertFrom-Json
