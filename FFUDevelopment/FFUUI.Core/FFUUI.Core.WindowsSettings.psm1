@@ -646,10 +646,16 @@ function Update-OptionalFeaturesAvailability {
         }
         $appGuardCheckbox.IsEnabled = $false
         $appGuardCheckbox.ToolTip = 'Not available in Windows 11 24H2 or later, Windows 11 LTSC 2024, or Windows Server 2025.'
+        if ($appGuardCheckbox -is [System.Windows.DependencyObject]) {
+            [System.Windows.Controls.ToolTipService]::SetShowOnDisabled($appGuardCheckbox, $true)
+        }
     }
     else {
         $appGuardCheckbox.IsEnabled = $true
         $appGuardCheckbox.ToolTip = $null
+        if ($appGuardCheckbox -is [System.Windows.DependencyObject]) {
+            [System.Windows.Controls.ToolTipService]::SetShowOnDisabled($appGuardCheckbox, $false)
+        }
     }
 }
 
