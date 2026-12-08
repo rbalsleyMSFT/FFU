@@ -57,7 +57,7 @@ Create deploy ISO and include PE drivers from `.\PEDrivers`:
 
 ## Stage output for USB imaging
 
-After creating the deploy ISO, place it in the same staging root used for USB media creation.
+After creating the deploy ISO, make it available to the technicians who create deployment USB drives. The ISO can be in the same staging folder as the FFUs and drivers, or in a separate location.
 
 Example:
 
@@ -73,8 +73,11 @@ Example:
 Then technicians can run:
 
 ```powershell
-.\USBImagingToolCreator.ps1 -DeployISOPath "\\Server\FFUStaging\WinPE_FFU_Deploy_x64.iso" -DisableAutoPlay
+.\USBImagingToolCreator.ps1 -DeployISOPath "\\Server\FFUStaging\WinPE_FFU_Deploy_x64.iso" `
+    -StagingRoot "\\Server\FFUStaging" -WhatIf
 ```
+
+The preview shows the content and target disks without creating media. For selection, confirmation, and configuration options, see [USB Imaging Tool Creator](/FFU/usb_imaging_tool_creator.html).
 
 ## Logging
 

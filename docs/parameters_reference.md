@@ -5,7 +5,9 @@ parent: Reference
 prev_url: /reference.html
 prev_label: Reference
 ---
-# BuildFFUVM.ps1 Parameter Reference
+# Parameters Reference
+
+## BuildFFUVM.ps1 Parameter Reference
 
 This table lists all top-level parameters in BuildFFUVM.ps1.
 
@@ -119,7 +121,7 @@ This table lists all top-level parameters in BuildFFUVM.ps1.
 | -WindowsVersion | string | Windows Version | String value of the Windows version. Defaults to '26h2' for Windows 11. ESD downloads use the latest release; specify the matching version when providing an ISO. |
 {: .parameters-reference-table }
 
-## AdditionalDataPartitions Items
+### AdditionalDataPartitions Items
 
 Each item supports the following fields:
 
@@ -134,5 +136,53 @@ Each item supports the following fields:
 | `PersistDriveLetter` | No | When `$true`, requires the configured data letter in deployed Windows. When `$false`, assigns the next available letter from `D` upward. Default is `$false`. The build VM uses the configured letter regardless of this value. Recognized FFU deployment USB letters may be shifted; unrelated occupied letters remain protected. |
 
 `PersistDriveLetter` does not change VHDX cache compatibility. For application builds, temporary runtime artifacts enforce every configured data letter in the build VM after the reusable base has been cached or copied. Before capture, FFU Builder replaces the build-VM manifest with a physical-device manifest for every data partition. Builds without applications stage the physical-device manifest directly when data partitions exist.
+
+## USBImagingToolCreator.ps1 parameters
+
+The examples show arguments to pass to `.\USBImagingToolCreator.ps1`. Replace the sample paths, model names, and disk identifiers with your own. For complete commands, see [Select USB drives and preview the build](/FFU/usb_imaging_tool_creator.html#select-usb-drives-and-preview-the-build).
+
+Explicit command-line values override settings loaded from JSON. In JSON, use parameter names without the leading `-`. Leave `StagingRoot` or settings that default to unset as `null` to keep their default behavior. Relative paths are resolved from the config file's directory for JSON values and from the current directory for command-line values.
+
+| Parameter | Type | Description | Example |
+| --- | --- | --- | --- |
+| `-AllUSBDrives` | switch | Selects all eligible USB drives without the selection prompt. Includes eligible external USB disks if `-AllowExternalHardDiskMedia` is `$true`. Erase confirmation still applies by default. Command line only. | `-AllUSBDrives` |
+| `-AllowExternalHardDiskMedia` | bool | Makes external USB disks eligible for selection, including when selecting all drives. Default is `$false`. | `-AllowExternalHardDiskMedia:$true` |
+| `-AutopilotFolder` | string | Path to the staged Autopilot profiles. Defaults to `Autopilot` under `-StagingRoot`. | `-AutopilotFolder 'C:\FFUStaging\Autopilot'` |
+| `-ConfigFile` | string | Path to a JSON file containing settings for the script. Command line only. | `-ConfigFile '.\USBConfig.json'` |
+| `-CopyAutopilot` | bool | Copies `-AutopilotFolder` to `Deploy\Autopilot`. Requires at least one nonempty `.json` file at the root of the source folder. Default is `$false`. | `-CopyAutopilot:$true` |
+| `-CopyDrivers` | bool | Copies staged drivers to `Deploy\Drivers`. Default is `$true`; if the default source folder is absent or copying is disabled, the script creates an empty `Drivers` folder on the USB. | `-CopyDrivers:$false` |
+| `-CopyFFU` | bool | Copies selected or discovered FFU files to the root of the Deploy partition. Default is `$true` and requires at least one FFU. Set to `$false` to create media without an FFU. | `-CopyFFU:$false` |
+| `-CopyPPKG` | bool | Copies `-PPKGFolder` to `Deploy\PPKG`. Requires at least one nonempty `.ppkg` file at the root of the source folder. Default is `$false`. | `-CopyPPKG:$true` |
+| `-CopyUnattend` | bool | Stages the answer file for `-WindowsArch` as `Deploy\Unattend\Unattend.xml`. Default is `$false`. | `-CopyUnattend:$true` |
+| `-DeployISOPath` | string | Path to an existing WinPE deploy `.iso` file. Required to create media and can be passed as the first positional argument. The ISO location doesn't determine where assets are found. | `-DeployISOPath 'C:\Media\WinPE_FFU_Deploy_x64.iso'` |
+| `-DeviceNamePrefixes` | string[] | List of device name prefixes to stage as `prefixes.txt` in `Prefixes` mode. | `-DeviceNamePrefixes 'LAB','OFFICE'` |
+| `-DeviceNamePrefixesPath` | string | Source file for `Legacy` mode or for `Prefixes` mode when no inline list is supplied. Defaults to `prefixes.txt` in `-UnattendFolder`. | `-DeviceNamePrefixesPath 'C:\AnswerFiles\prefixes.txt'` |
+| `-DeviceNameSerialComputerNames` | string[] | CSV lines to stage as `SerialComputerNames.csv` in `SerialComputerNames` mode. Include `SerialNumber` and `ComputerName` headers and at least one complete row. | `-DeviceNameSerialComputerNames 'SerialNumber,ComputerName','ABC123,LAB-01'` |
+| `-DeviceNameSerialComputerNamesPath` | string | Source CSV for `SerialComputerNames` mode when no inline lines are supplied. Defaults to `SerialComputerNames.csv` in `-UnattendFolder`. | `-DeviceNameSerialComputerNamesPath 'C:\AnswerFiles\SerialComputerNames.csv'` |
+| `-DeviceNameTemplate` | string | Name to use in `Template` mode. Accepts a static name or a name containing `%serial%`. | `-DeviceNameTemplate 'LAB-%serial%'` |
+| `-DeviceNamingMode` | string | Sets device naming in the staged answer file. Accepts `Legacy` (default), `None`, `Prompt`, `Template`, `Prefixes`, or `SerialComputerNames`. `None` leaves the answer file unchanged. `Prompt`, `Template`, `Prefixes`, and `SerialComputerNames` require `-CopyUnattend` to be `$true`. | `-DeviceNamingMode Prompt` |
+| `-DisableAutoPlay` | switch | Temporarily disables AutoPlay for the current user during media creation, then restores the previous setting. Off by default. | `-DisableAutoPlay` |
+| `-DriverModels` | string[] | Copies only the specified driver bundles. Include both the make and model as a `Make\Model` path relative to `-DriversFolder`, without a `.wim` extension. Matching folders and WIMs keep their relative paths, and only matching `DriverMapping.json` entries are staged. Omit to copy all staged drivers. | `-DriverModels 'Dell\Latitude 7420','HP\EliteBook 840 G8'` |
+| `-DriversFolder` | string | Path to the staged driver bundles. Defaults to `Drivers` under `-StagingRoot`. | `-DriversFolder '\\Server\DriverLibrary'` |
+| `-ExportConfigFile` | string | Path to a `.json` file where the script saves the effective settings without creating media. Session-only disk numbers can't be exported. Command line only. | `-ExportConfigFile '.\USBConfig.json'` |
+| `-FFUFiles` | string[] | Paths to one or more `.ffu` files to copy instead of scanning `-FFUFolder`. Files can be outside that folder but must have distinct filenames. | `-FFUFiles 'C:\Images\Lab.ffu','C:\Images\Office.ffu'` |
+| `-FFUFolder` | string | Folder to scan recursively for `.ffu` files when `-FFUFiles` is omitted. Defaults to `FFU` under `-StagingRoot`. | `-FFUFolder 'C:\Images'` |
+| `-MaxUSBDrives` | int | Maximum number of USB drives to build at the same time. Default is `5`. Set to `0` to build all selected drives concurrently. This doesn't limit the total number of drives built. | `-MaxUSBDrives 2` |
+| `-PPKGFolder` | string | Path to the staged provisioning packages. Defaults to `PPKG` under `-StagingRoot`. | `-PPKGFolder 'C:\FFUStaging\PPKG'` |
+| `-StagingRoot` | string | Root for the default asset folders, independent of the ISO path. Defaults to the script directory. Explicit asset folder paths override this root. | `-StagingRoot '\\Server\FFUStaging'` |
+| `-UnattendArm64FilePath` | string | Path to the `arm64` answer file. Defaults to `unattend_arm64.xml` in `-UnattendFolder`. | `-UnattendArm64FilePath 'C:\AnswerFiles\unattend_arm64.xml'` |
+| `-UnattendFolder` | string | Path to the staged answer files and device-naming files. Defaults to `Unattend` under `-StagingRoot`. | `-UnattendFolder 'C:\AnswerFiles'` |
+| `-UnattendX64FilePath` | string | Path to the `x64` answer file. Defaults to `unattend_x64.xml` in `-UnattendFolder`. | `-UnattendX64FilePath 'C:\AnswerFiles\unattend_x64.xml'` |
+| `-USBDriveList` | hashtable | Selects drives by exact model name and one UniqueId or an array of UniqueIds per model. Every entry must match exactly one eligible disk. Omit the list to use another selector or choose drives interactively. | `-USBDriveList @{ 'Example USB Device' = @('first-unique-id','second-unique-id') }` |
+| `-USBDriveNumbers` | uint32[] | Selects one or more USB disk numbers for the current run. Command line only. | `-USBDriveNumbers 3,5` |
+| `-WindowsArch` | string | Selects the architecture of the answer file and checks for a matching EFI boot loader when `-CopyUnattend` is enabled. Accepts `x64` (default) or `arm64`. | `-WindowsArch arm64` |
+{: .parameters-reference-table }
+
+Use only one of `-AllUSBDrives`, `-USBDriveList`, or `-USBDriveNumbers` on the command line. A command-line selector replaces a saved `USBDriveList`.
+
+The script also supports [PowerShell common parameters](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_commonparameters?view=powershell-7.6):
+
+- `-WhatIf` previews the target disks and files without creating media or saving settings. For example: `.\USBImagingToolCreator.ps1 -ConfigFile '.\USBConfig.json' -WhatIf`.
+- `-Confirm` prompts before erasure. For example, add `-Confirm:$true` to a build command to require the prompt. The script prompts by default, and disabling confirmation requires an explicit disk selection.
 
 {% include page_nav.html %}
