@@ -1,0 +1,178 @@
+name: Sync latest upstream release
+
+on:
+  schedule:
+    - cron: '0 0 * * *' # Once daily at midnight UTC
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: sync-upstream-release
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.repository != 'rbalsleyMSFT/FFU'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+    steps:
+      - name: Check out the fork's default branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+
+      - name: Find the latest published release tag
+        id: release
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # Use the FFU repo's latest stable release, not a branch or the newest Git tag.
+          tag=$(gh api repos/rbalsleyMSFT/FFU/releases/latest --jq '.tag_name')
+          git check-ref-format "refs/tags/$tag"
+          printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Fetch the release tag's commit
+        id: fetch
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags https://github.com/rbalsleyMSFT/FFU.git \
+            "refs/tags/$RELEASE_TAG:refs/upstream/latest-release"
+          release_commit=$(git rev-parse 'refs/upstream/latest-release^{commit}')
+          printf 'commit=%s\n' "$release_commit" >> "$GITHUB_OUTPUT"
+
+      - name: Check whether the release is already synced
+        id: check
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+          RELEASE_COMMIT: ${{ steps.fetch.outputs.commit }}
+        run: |
+          set -euo pipefail
+          release_already_synced=$(git merge-base --is-ancestor "$RELEASE_COMMIT" HEAD && echo true || echo false)
+
+          if [[ "$release_already_synced" == "true" ]]; then
+            printf 'needs_updating=false\n' >> "$GITHUB_OUTPUT"
+            printf 'Latest upstream release `%s` is already synced.\n' "$RELEASE_TAG" >> "$GITHUB_STEP_SUMMARY"
+          else
+            printf 'needs_updating=true\n' >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Check whether the release merges cleanly
+        id: merge
+        if: steps.check.outputs.needs_updating == 'true'
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+          RELEASE_COMMIT: ${{ steps.fetch.outputs.commit }}
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+
+          if git merge --no-ff -m "Merge upstream release $RELEASE_TAG" "$RELEASE_COMMIT"; then
+            printf 'has_conflict=false\n' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # Only merge conflicts should create a PR. Fail loudly on other types of errors.
+          if [[ -z "$(git ls-files --unmerged)" ]]; then
+            echo '::error::The upstream merge failed without merge conflicts.'
+            exit 1
+          fi
+          git merge --abort
+          printf 'has_conflict=true\n' >> "$GITHUB_OUTPUT"
+
+      - name: Create or reuse the upstream release branch
+        id: branch
+        if: steps.check.outputs.needs_updating == 'true'
+        shell: bash
+        env:
+          RELEASE_COMMIT: ${{ steps.fetch.outputs.commit }}
+        run: |
+          set -euo pipefail
+          # Every update goes through a PR pointing at the release itself.
+          # One immutable branch per commit avoids force pushes and duplicate PRs.
+          sync_branch="sync/upstream-release-$RELEASE_COMMIT"
+          git push origin "$RELEASE_COMMIT:refs/heads/$sync_branch"
+          printf 'name=%s\n' "$sync_branch" >> "$GITHUB_OUTPUT"
+
+      - name: Open or reuse an upstream release PR
+        id: pr
+        if: steps.check.outputs.needs_updating == 'true'
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+          RELEASE_COMMIT: ${{ steps.fetch.outputs.commit }}
+          SYNC_BRANCH: ${{ steps.branch.outputs.name }}
+          HAS_CONFLICT: ${{ steps.merge.outputs.has_conflict }}
+          # Set this repository Actions variable to the GitHub username to notify.
+          # If unset, the PR is created without an assignee or mention.
+          SYNC_NOTIFY_USER: ${{ vars.UPSTREAM_SYNC_NOTIFY_USER }}
+        run: |
+          set -euo pipefail
+          pr_url=$(gh pr list --state open --base "$DEFAULT_BRANCH" \
+            --head "$SYNC_BRANCH" --json url --jq '.[0].url // empty')
+
+          if [[ -z "$pr_url" ]]; then
+            assignee_args=()
+            if [[ -n "$SYNC_NOTIFY_USER" ]]; then
+              assignee_args=(--assignee "$SYNC_NOTIFY_USER")
+            fi
+            body_file="$RUNNER_TEMP/pr-description.md"
+
+            {
+              printf '## Summary\n\n'
+              if [[ -n "$SYNC_NOTIFY_USER" ]]; then
+                printf '@%s ' "$SYNC_NOTIFY_USER"
+              fi
+              printf 'A new upstream release is ready to sync.\n\n'
+              printf '```text\nupstream release -> sync PR -> %s\n```\n\n' "$DEFAULT_BRANCH"
+              printf -- '- Upstream: https://github.com/rbalsleyMSFT/FFU\n'
+              printf -- '- Release tag: `%s`\n' "$RELEASE_TAG"
+              printf -- '- Release commit: `%s`\n' "$RELEASE_COMMIT"
+              printf -- '- Target branch: `%s`\n\n' "$DEFAULT_BRANCH"
+              printf '## Auto-Merge Status\n\n'
+              if [[ "$HAS_CONFLICT" == 'false' ]]; then
+                printf 'The release merges cleanly with the checked-out default branch. This workflow will merge the PR automatically when repository requirements are satisfied.\n\n'
+              else
+                printf 'The release conflicts with the default branch. Please resolve the conflicts and merge this PR manually.\n\n'
+              fi
+            } > "$body_file"
+            
+            pr_url=$(gh pr create --base "$DEFAULT_BRANCH" --head "$SYNC_BRANCH" \
+              --title "Sync latest FFU release $RELEASE_TAG" \
+              --body-file "$body_file" "${assignee_args[@]}")
+          fi
+
+          printf 'url=%s\n' "$pr_url" >> "$GITHUB_OUTPUT"
+          printf 'Upstream release `%s`: %s.\n' \
+            "$RELEASE_TAG" "$pr_url" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$HAS_CONFLICT" == 'true' ]]; then
+            printf 'Merge conflicts require manual resolution.\n' >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Automatically merge a clean release PR
+        if: steps.merge.outputs.has_conflict == 'false'
+        shell: bash
+        env:
+          PR_URL: ${{ steps.pr.outputs.url }}
+          RELEASE_COMMIT: ${{ steps.fetch.outputs.commit }}
+        run: |
+          set -euo pipefail
+          # Merge now if ready, otherwise wait for repository requirements.
+          # Enable "Allow auto-merge" in repository settings for deferred merges.
+          gh pr merge "$PR_URL" --merge --auto --match-head-commit "$RELEASE_COMMIT"
+          printf 'Automatic merge requested for %s; repository requirements still apply.\n' \
+            "$PR_URL" >> "$GITHUB_STEP_SUMMARY"
