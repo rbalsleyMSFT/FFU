@@ -46,6 +46,8 @@ $script:uiState = [PSCustomObject]@{
         logData                     = $null;
         logStreamReader             = $null;
         pollTimer                   = $null;
+        cancelCooldownTimer         = $null;
+        cancelCooldownRemaining     = 0;
         currentBuildProcess         = $null;
         lastConfigFilePath          = $null;
         loadedDeviceNamingMode      = $null;
@@ -713,12 +715,22 @@ $script:uiState.Controls.btnRun.Add_Click({
                         if ($exitCode -ne 0) {
                             $failureDetail = $null
                             if ($null -ne $script:uiState.Data.logData) {
+                                $lastNonEmptyLine = $null
                                 for ($logIndex = $script:uiState.Data.logData.Count - 1; $logIndex -ge 0; $logIndex--) {
-                                    $logLine = [string]$script:uiState.Data.logData[$logIndex]
-                                    if ($logLine -match '(?i)(Build validation failed|Exception|ERROR|already assigned|must be a single drive letter|must be unique)') {
+                                    $logLine = ([string]$script:uiState.Data.logData[$logIndex]).Trim()
+                                    if ([string]::IsNullOrWhiteSpace($logLine)) {
+                                        continue
+                                    }
+                                    if ($null -eq $lastNonEmptyLine) {
+                                        $lastNonEmptyLine = $logLine
+                                    }
+                                    if ($logLine -match '(?i)(Build validation failed|Exception|ERROR|already assigned|must be a single drive letter|must be unique|No USB drive found|Failed)') {
                                         $failureDetail = $logLine
                                         break
                                     }
+                                }
+                                if ($null -eq $failureDetail) {
+                                    $failureDetail = $lastNonEmptyLine
                                 }
                             }
 
@@ -743,6 +755,13 @@ $script:uiState.Controls.btnRun.Add_Click({
                         # Clear process state
                         $script:uiState.Data.currentBuildProcess = $null
 
+                        # Stop cancel cooldown timer if still active
+                        if ($null -ne $script:uiState.Data.cancelCooldownTimer) {
+                            $script:uiState.Data.cancelCooldownTimer.Stop()
+                            $script:uiState.Data.cancelCooldownTimer = $null
+                        }
+                        $script:uiState.Data.cancelCooldownRemaining = 0
+
                         # Reset button and flags for next run
                         $script:uiState.Flags.isBuilding = $false
                         $script:uiState.Flags.isCleanupRunning = $false
@@ -754,10 +773,39 @@ $script:uiState.Controls.btnRun.Add_Click({
             # Start the timer
             $script:uiState.Data.pollTimer.Start()
 
-            # Mark building and toggle button to Cancel
+            # Mark building and apply a 5-second cooldown before enabling Cancel to prevent accidental double-click cancellation
             $script:uiState.Flags.isBuilding = $true
-            $btnRun.Content = "Cancel"
-            $btnRun.IsEnabled = $true
+            $script:uiState.Data.cancelCooldownRemaining = 5
+            $btnRun.Content = "Cancel (5s)"
+            $btnRun.IsEnabled = $false
+            if ($null -ne $script:uiState.Data.cancelCooldownTimer) {
+                $script:uiState.Data.cancelCooldownTimer.Stop()
+            }
+            $cooldownTimer = New-Object System.Windows.Threading.DispatcherTimer
+            $cooldownTimer.Interval = [TimeSpan]::FromSeconds(1)
+            $cooldownTimer.Add_Tick({
+                    if (-not $script:uiState.Flags.isBuilding -or $script:uiState.Flags.isCleanupRunning) {
+                        if ($null -ne $script:uiState.Data.cancelCooldownTimer) {
+                            $script:uiState.Data.cancelCooldownTimer.Stop()
+                            $script:uiState.Data.cancelCooldownTimer = $null
+                        }
+                        return
+                    }
+                    $script:uiState.Data.cancelCooldownRemaining--
+                    if ($script:uiState.Data.cancelCooldownRemaining -gt 0) {
+                        $script:uiState.Controls.btnRun.Content = "Cancel ($($script:uiState.Data.cancelCooldownRemaining)s)"
+                    }
+                    else {
+                        if ($null -ne $script:uiState.Data.cancelCooldownTimer) {
+                            $script:uiState.Data.cancelCooldownTimer.Stop()
+                            $script:uiState.Data.cancelCooldownTimer = $null
+                        }
+                        $script:uiState.Controls.btnRun.Content = "Cancel"
+                        $script:uiState.Controls.btnRun.IsEnabled = $true
+                    }
+                })
+            $script:uiState.Data.cancelCooldownTimer = $cooldownTimer
+            $cooldownTimer.Start()
         }
         catch {
             # This catch block handles errors during the setup of the job (e.g., Get-UIConfig fails)
@@ -809,6 +857,10 @@ $window.Add_Closed({
             if ($null -ne $script:uiState.Data.pollTimer) {
                 $script:uiState.Data.pollTimer.Stop()
                 $script:uiState.Data.pollTimer = $null
+            }
+            if ($null -ne $script:uiState.Data.cancelCooldownTimer) {
+                $script:uiState.Data.cancelCooldownTimer.Stop()
+                $script:uiState.Data.cancelCooldownTimer = $null
             }
 
             # Close the log stream
