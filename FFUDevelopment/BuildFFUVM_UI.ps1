@@ -19,7 +19,10 @@
 
 [CmdletBinding()]
 [System.STAThread()]
-param()
+param(
+    [ValidateSet('Simple', 'Demoscene', 'None')]
+    [string]$SplashStyle = 'Simple'
+)
 
 # Check PowerShell Version
 if ($PSVersionTable.PSVersion.Major -lt 7) {
@@ -29,6 +32,16 @@ if ($PSVersionTable.PSVersion.Major -lt 7) {
 
 # Creating custom state object to hold UI state and data
 $FFUDevelopmentPath = $PSScriptRoot
+
+# Launch theme-matched splash screen on a dedicated STA thread before heavy module imports
+$script:splashHandle = $null
+$initialThemeMode = 'Dark'
+$splashScriptPath = Join-Path -Path $PSScriptRoot -ChildPath 'FFUUI.Splash.ps1'
+if (Test-Path -LiteralPath $splashScriptPath -PathType Leaf) {
+    . $splashScriptPath
+    $initialThemeMode = Resolve-FFUInitialThemeMode -FFUDevelopmentPath $FFUDevelopmentPath
+    $script:splashHandle = Start-FFUSplashScreen -Style $SplashStyle -ThemeMode $initialThemeMode -InitialStatus 'Loading FFU modules...'
+}
 
 $script:uiState = [PSCustomObject]@{
     FFUDevelopmentPath = $FFUDevelopmentPath;
@@ -116,8 +129,12 @@ Add-Type -AssemblyName PresentationCore, PresentationFramework
 Add-Type -AssemblyName System.Windows.Forms
 
 # Load XAML
+if ($null -ne $script:splashHandle) {
+    Update-FFUSplashStatus -SplashHandle $script:splashHandle -Status 'Loading user interface...'
+}
 $xamlPath = Join-Path $PSScriptRoot "BuildFFUVM_UI.xaml"
 if (-not (Test-Path $xamlPath)) {
+    if ($null -ne $script:splashHandle) { Stop-FFUSplashScreen -SplashHandle $script:splashHandle; $script:splashHandle = $null }
     Write-Error "XAML file not found: $xamlPath"
     return
 }
@@ -126,27 +143,75 @@ $reader = New-Object System.IO.StringReader($xamlString)
 $xmlReader = [System.Xml.XmlReader]::Create($reader)
 $window = [Windows.Markup.XamlReader]::Load($xmlReader)
 
+# Pre-configure dark/light surface and DWM frame before first paint to prevent a white startup flash
+if (Get-Command -Name 'Set-FFUWindowPrePaintTheme' -ErrorAction SilentlyContinue) {
+    Set-FFUWindowPrePaintTheme -Window $window -ThemeMode $initialThemeMode
+}
+
 # Apply Fluent theme before the window renders (requires PowerShell 7.5+ / .NET 9+)
-Initialize-FluentTheme -Window $window -ThemeMode "System" -State $script:uiState
+Initialize-FluentTheme -Window $window -ThemeMode $initialThemeMode -State $script:uiState
 
 $window.Add_Loaded({
-        # Pass the state object to all initialization functions
-        $script:uiState.Window = $window
-        $window.Tag = $script:uiState
-        Initialize-UIControls -State $script:uiState
-        Initialize-UIDefaults -State $script:uiState
-        Initialize-DynamicUIElements -State $script:uiState
-        Register-EventHandlers -State $script:uiState
-
-        # Populate the Home page build and release status after the window initializes
-        Start-HomeStatusRefresh -State $script:uiState
-
-        # Attempt automatic load of previous environment (silent)
         try {
-            Invoke-AutoLoadPreviousEnvironment -State $script:uiState
+            if ($null -ne $script:splashHandle) {
+                Update-FFUSplashStatus -SplashHandle $script:splashHandle -Status 'Initializing controls and defaults...'
+            }
+            # Pass the state object to all initialization functions
+            $script:uiState.Window = $window
+            $window.Tag = $script:uiState
+            Initialize-UIControls -State $script:uiState
+            Initialize-UIDefaults -State $script:uiState
+            Initialize-DynamicUIElements -State $script:uiState
+            Register-EventHandlers -State $script:uiState
+
+            # Populate the Home page build and release status after the window initializes
+            Start-HomeStatusRefresh -State $script:uiState
+
+            if ($null -ne $script:splashHandle) {
+                Update-FFUSplashStatus -SplashHandle $script:splashHandle -Status 'Loading saved configuration...'
+            }
+            # Attempt automatic load of previous environment (silent)
+            try {
+                Invoke-AutoLoadPreviousEnvironment -State $script:uiState
+            }
+            catch {
+                WriteLog "Auto-load previous environment failed: $($_.Exception.Message)"
+            }
+
+            # Hidden Easter egg: clicking "FFU Builder" 5 times on Settings -> About launches the retro Demoscene tribute
+            $aboutTitleControl = $window.FindName('txtAboutTitle')
+            if ($null -ne $aboutTitleControl -and (Get-Command -Name 'Start-FFUSplashScreen' -ErrorAction SilentlyContinue)) {
+                $script:uiState.Data.aboutEasterEggClicks = 0
+                $script:uiState.Data.aboutEasterEggLastClick = [DateTime]::MinValue
+                $aboutTitleControl.Add_MouseLeftButtonDown({
+                    $now = [DateTime]::UtcNow
+                    if (($now - $script:uiState.Data.aboutEasterEggLastClick).TotalSeconds -gt 2.5) {
+                        $script:uiState.Data.aboutEasterEggClicks = 0
+                    }
+                    $script:uiState.Data.aboutEasterEggLastClick = $now
+                    $script:uiState.Data.aboutEasterEggClicks++
+                    if ($script:uiState.Data.aboutEasterEggClicks -ge 5) {
+                        $script:uiState.Data.aboutEasterEggClicks = 0
+                        if ($null -ne $script:uiState.Data.easterEggHandle) {
+                            Stop-FFUSplashScreen -SplashHandle $script:uiState.Data.easterEggHandle
+                        }
+                        $script:uiState.Data.easterEggHandle = Start-FFUSplashScreen -Style 'Demoscene' -ThemeMode 'Dark' -InitialStatus 'EASTER EGG UNLOCKED // CLICK OR PRESS ESC TO EXIT' -AutoCloseSeconds 10
+                    }
+                })
+            }
         }
-        catch {
-            WriteLog "Auto-load previous environment failed: $($_.Exception.Message)"
+        finally {
+            if ($null -ne $script:splashHandle) {
+                Update-FFUSplashStatus -SplashHandle $script:splashHandle -Status 'Ready'
+                Stop-FFUSplashScreen -SplashHandle $script:splashHandle
+                $script:splashHandle = $null
+            }
+            if (Get-Command -Name 'Show-FFUWindowSmoothFadeIn' -ErrorAction SilentlyContinue) {
+                Show-FFUWindowSmoothFadeIn -Window $window
+            }
+            else {
+                $window.Opacity = 1
+            }
         }
     })
 
@@ -866,4 +931,12 @@ $window.Add_Closed({
         # [System.GC]::WaitForPendingFinalizers()
     })
 
-[void]$window.ShowDialog()
+try {
+    [void]$window.ShowDialog()
+}
+finally {
+    if ($null -ne $script:splashHandle) {
+        Stop-FFUSplashScreen -SplashHandle $script:splashHandle
+        $script:splashHandle = $null
+    }
+}

@@ -1238,7 +1238,7 @@
                                         <TextBlock Text="About" FontWeight="SemiBold" Margin="0,0,0,8"/>
                                         <Border BorderThickness="1" BorderBrush="{DynamicResource {x:Static SystemColors.ActiveBorderBrushKey}}" CornerRadius="4" Padding="16,12">
                                             <StackPanel>
-                                                <TextBlock Text="FFU Builder" FontWeight="SemiBold" FontSize="16"/>
+                                                <TextBlock x:Name="txtAboutTitle" Text="FFU Builder" FontWeight="SemiBold" FontSize="16"/>
                                                 <TextBlock Text="Build and deploy Full Flash Update (FFU) images for Windows" Foreground="{DynamicResource {x:Static SystemColors.GrayTextBrushKey}}" Margin="0,0,0,12"/>
                                             </StackPanel>
                                         </Border>
