@@ -408,6 +408,84 @@ function Set-Progress {
     WriteLog "[PROGRESS] $Percentage | $Message"
 }
     
+function Test-FFUOfficeXmlSilentDisplay {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [string]$Path
+    )
+
+    $issues = [System.Collections.Generic.List[string]]::new()
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        $issues.Add("Office XML file not found: $Path")
+        return [PSCustomObject]@{ IsValidXml = $false; IsSilent = $false; HasDisplayElement = $false; Level = $null; AcceptEULA = $null; Issues = $issues.ToArray() }
+    }
+
+    try {
+        [xml]$xml = Get-Content -LiteralPath $Path -Raw -ErrorAction Stop
+    }
+    catch {
+        $issues.Add("Invalid Office XML: $($_.Exception.Message)")
+        return [PSCustomObject]@{ IsValidXml = $false; IsSilent = $false; HasDisplayElement = $false; Level = $null; AcceptEULA = $null; Issues = $issues.ToArray() }
+    }
+
+    $configNode = $xml.SelectSingleNode('/Configuration')
+    if ($null -eq $configNode) {
+        $issues.Add('Missing root <Configuration> element.')
+        return [PSCustomObject]@{ IsValidXml = $false; IsSilent = $false; HasDisplayElement = $false; Level = $null; AcceptEULA = $null; Issues = $issues.ToArray() }
+    }
+
+    $displayNode = $configNode.SelectSingleNode('Display')
+    $level = $null
+    $acceptEula = $null
+    if ($null -eq $displayNode) {
+        $issues.Add('Missing <Display Level="None" AcceptEULA="TRUE" /> element.')
+    }
+    else {
+        $level = $displayNode.GetAttribute('Level')
+        $acceptEula = $displayNode.GetAttribute('AcceptEULA')
+        if ($level -ine 'None') {
+            $issues.Add("Display Level is '$level' instead of 'None' (interactive completion dialogs may appear in the build VM).")
+        }
+        if ($acceptEula -ine 'TRUE') {
+            $issues.Add("Display AcceptEULA is '$acceptEula' instead of 'TRUE' (EULA prompt may stall unattended installation).")
+        }
+    }
+
+    return [PSCustomObject]@{
+        IsValidXml        = $true
+        IsSilent          = ($issues.Count -eq 0)
+        HasDisplayElement = ($null -ne $displayNode)
+        Level             = $level
+        AcceptEULA        = $acceptEula
+        Issues            = $issues.ToArray()
+    }
+}
+
+function Set-FFUOfficeXmlSilentDisplay {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [string]$Path
+    )
+
+    [xml]$xml = Get-Content -LiteralPath $Path -Raw -ErrorAction Stop
+    $configNode = $xml.SelectSingleNode('/Configuration')
+    if ($null -eq $configNode) {
+        throw "Unable to enforce silent display: missing root <Configuration> element in '$Path'."
+    }
+
+    $displayNode = $configNode.SelectSingleNode('Display')
+    if ($null -eq $displayNode) {
+        $displayNode = $xml.CreateElement('Display')
+        [void]$configNode.AppendChild($displayNode)
+    }
+    $displayNode.SetAttribute('Level', 'None')
+    $displayNode.SetAttribute('AcceptEULA', 'TRUE')
+    $xml.Save($Path)
+    WriteLog "Enforced <Display Level=`"None`" AcceptEULA=`"TRUE`" /> in Office XML: $Path"
+}
+
 function ConvertTo-SafeName {
     [CmdletBinding()]
     param(

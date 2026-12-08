@@ -1668,6 +1668,14 @@ function Register-EventHandlers {
             $selectedPath = Invoke-BrowseAction -Type 'OpenFile' -Title "Select Office Configuration XML File" -Filter "XML files (*.xml)|*.xml"
             if ($selectedPath) {
                 $localState.Controls.txtOfficeConfigXMLFilePath.Text = $selectedPath
+                $xmlCheck = Test-FFUOfficeXmlSilentDisplay -Path $selectedPath
+                if (-not $xmlCheck.IsValidXml) {
+                    Show-FFUDialog -Owner $window -Message ("The selected Office XML could not be validated:`n`n" + ($xmlCheck.Issues -join "`n")) -Title "Office Configuration XML Warning" -Icon Warning | Out-Null
+                }
+                elseif (-not $xmlCheck.IsSilent) {
+                    $msg = "The selected Office Configuration XML is not configured for silent unattended installation:`n`n- " + ($xmlCheck.Issues -join "`n- ") + "`n`nDuring the build, FFU Builder will automatically set <Display Level=`"None`" AcceptEULA=`"TRUE`" /> on the staged copy so Office does not show interactive popups inside the VM."
+                    Show-FFUDialog -Owner $window -Message $msg -Title "Office Silent Display Check" -Icon Information | Out-Null
+                }
             }
         })
 

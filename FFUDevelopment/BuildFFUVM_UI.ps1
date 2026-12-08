@@ -566,8 +566,16 @@ $script:uiState.Controls.btnRun.Add_Click({
             $script:uiState.Data.lastConfigFilePath = $configFilePath
             
             if ($config.InstallOffice -and $config.OfficeConfigXMLFile) {
-                Copy-Item -Path $config.OfficeConfigXMLFile -Destination $config.OfficePath -Force
-                WriteLog "Office Configuration XML file copied successfully."
+                $stagedOfficeXmlPath = Join-Path -Path $config.OfficePath -ChildPath (Split-Path -Path $config.OfficeConfigXMLFile -Leaf)
+                if (-not ([System.IO.Path]::GetFullPath($config.OfficeConfigXMLFile) -ieq [System.IO.Path]::GetFullPath($stagedOfficeXmlPath))) {
+                    Copy-Item -Path $config.OfficeConfigXMLFile -Destination $stagedOfficeXmlPath -Force
+                    WriteLog "Office Configuration XML file copied successfully."
+                }
+                $officeXmlCheck = Test-FFUOfficeXmlSilentDisplay -Path $stagedOfficeXmlPath
+                if ($officeXmlCheck.IsValidXml -and -not $officeXmlCheck.IsSilent) {
+                    WriteLog ("Office XML '$stagedOfficeXmlPath' is missing silent display settings (" + ($officeXmlCheck.Issues -join '; ') + "). Enforcing <Display Level=`"None`" AcceptEULA=`"TRUE`" /> on staged copy.")
+                    Set-FFUOfficeXmlSilentDisplay -Path $stagedOfficeXmlPath
+                }
             }
             
             $txtStatus.Text = "Executing BuildFFUVM.ps1 in the background..."

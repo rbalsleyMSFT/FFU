@@ -2416,6 +2416,17 @@ function Get-Office {
     #Clean up default configuration files
     Remove-Item -Path "$OfficePath\configuration*" -Force
 
+    # Ensure the staged Office install XML enforces silent unattended display so ODT doesn't pop dialogs in the VM
+    $stagedOfficeInstallXmlPath = Join-Path -Path $OfficePath -ChildPath $OfficeInstallXML
+    if (Test-Path -LiteralPath $stagedOfficeInstallXmlPath -PathType Leaf) {
+        $officeXmlCheck = Test-FFUOfficeXmlSilentDisplay -Path $stagedOfficeInstallXmlPath
+        if ($officeXmlCheck.IsValidXml -and -not $officeXmlCheck.IsSilent) {
+            WriteLog ("Staged Office XML '$stagedOfficeInstallXmlPath' is not configured for silent display (" + ($officeXmlCheck.Issues -join '; ') + '). Enforcing <Display Level="None" AcceptEULA="TRUE" />.')
+            Backup-RunFile -FFUDevelopmentPath $FFUDevelopmentPath -Path $stagedOfficeInstallXmlPath
+            Set-FFUOfficeXmlSilentDisplay -Path $stagedOfficeInstallXmlPath
+        }
+    }
+
     #Create Install-Office.ps1 in $orchestrationpath
     WriteLog "Creating $orchestrationpath\Install-Office.ps1"   
     $installOfficePath = Join-Path -Path $orchestrationpath -ChildPath "Install-Office.ps1"
