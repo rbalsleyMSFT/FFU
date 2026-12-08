@@ -6705,9 +6705,31 @@ function Remove-FFUVM {
         [Parameter(Mandatory = $false)]
         [string]$VMName
     )
+
+    $removeDirectoryWithRetry = {
+        param([string]$TargetPath)
+        if ([string]::IsNullOrWhiteSpace($TargetPath) -or -not (Test-Path -LiteralPath $TargetPath)) {
+            return
+        }
+        $maxAttempts = 3
+        for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
+            try {
+                Remove-Item -LiteralPath $TargetPath -Force -Recurse -ErrorAction Stop
+                return
+            }
+            catch {
+                if ($attempt -eq $maxAttempts) {
+                    throw
+                }
+                WriteLog "Attempt $attempt of $maxAttempts to remove '$TargetPath' failed: $($_.Exception.Message). Retrying..."
+                Start-Sleep -Seconds ($attempt * 2)
+            }
+        }
+    }
+
     #Get the VM object and remove the VM, the HGSGuardian, and the certs
     If ($VMName) {
-        $FFUVM = get-vm $VMName | Where-Object { $_.state -ne 'running' }
+        $FFUVM = get-vm $VMName -ErrorAction SilentlyContinue | Where-Object { $_.state -ne 'running' }
     }   
     If ($null -ne $FFUVM) {
         WriteLog 'Cleaning up VM'
@@ -6716,42 +6738,84 @@ function Remove-FFUVM {
         WriteLog "Removing VM: $VMName"
         Remove-VM -Name $VMName -Force
         WriteLog 'Removal complete'
-        WriteLog "Removing $VMPath"
-        Remove-Item -Path $VMPath -Force -Recurse
-        WriteLog 'Removal complete'
-        WriteLog "Removing HGSGuardian for $VMName" 
-        Remove-HgsGuardian -Name $VMName -WarningAction SilentlyContinue
-        WriteLog 'Removal complete'
+        if (-not [string]::IsNullOrWhiteSpace($VMPath) -and (Test-Path -LiteralPath $VMPath)) {
+            WriteLog "Removing $VMPath"
+            & $removeDirectoryWithRetry $VMPath
+            WriteLog 'Removal complete'
+        }
+        WriteLog "Removing HGSGuardian for $VMName"
+        try {
+            Remove-HgsGuardian -Name $VMName -WarningAction SilentlyContinue -ErrorAction Stop
+            WriteLog 'Removal complete'
+        }
+        catch {
+            WriteLog "Warning: Failed to remove HGSGuardian '$VMName': $($_.Exception.Message)"
+        }
         WriteLog 'Cleaning up HGS Guardian certs'
-        $certs = Get-ChildItem -Path $certPath -Recurse | Where-Object { $_.Subject -like "*$VMName*" }
-        foreach ($cert in $Certs) {
-            Remove-item -Path $cert.PSPath -force | Out-Null
+        if (Test-Path -Path $certPath) {
+            $certs = Get-ChildItem -Path $certPath -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.Subject -like "*$VMName*" }
+            foreach ($cert in $certs) {
+                try {
+                    Remove-Item -Path $cert.PSPath -Force -ErrorAction Stop | Out-Null
+                }
+                catch {
+                    WriteLog "Warning: Failed to remove HGS Guardian cert '$($cert.Thumbprint)': $($_.Exception.Message)"
+                }
+            }
         }
         WriteLog 'Cert removal complete'
     }
     #If just building the FFU from vhdx, remove the vhdx path
     If (-not $InstallApps -and $vhdxDisk) {
         WriteLog 'Cleaning up VHDX'
-        WriteLog "Removing $VMPath"
-        Remove-Item -Path $VMPath -Force -Recurse | Out-Null
-        WriteLog 'Removal complete'
+        if (-not [string]::IsNullOrWhiteSpace($VMPath) -and (Test-Path -LiteralPath $VMPath)) {
+            WriteLog "Removing $VMPath"
+            & $removeDirectoryWithRetry $VMPath
+            WriteLog 'Removal complete'
+        }
     }
 
-    #Remove orphaned mounted images
-    $mountedImages = Get-WindowsImage -Mounted
-    if ($mountedImages) {
+    #Remove orphaned mounted images owned by this FFUDevelopmentPath only
+    $normalizedFFUDevRoot = if (-not [string]::IsNullOrWhiteSpace($FFUDevelopmentPath)) {
+        [System.IO.Path]::GetFullPath($FFUDevelopmentPath).TrimEnd('\') + '\'
+    } else {
+        $null
+    }
+    $mountedImages = @(Get-WindowsImage -Mounted -ErrorAction SilentlyContinue)
+    if ($mountedImages.Count -gt 0) {
         foreach ($image in $mountedImages) {
-            $mountPath = $image.Path
-            WriteLog "Dismounting image at $mountPath"
-            Dismount-WindowsImage -Path $mountPath -discard
-            WriteLog "Successfully dismounted image at $mountPath"
+            $mountPath = [string]$image.Path
+            if ([string]::IsNullOrWhiteSpace($mountPath)) {
+                continue
+            }
+            if (-not [string]::IsNullOrWhiteSpace($normalizedFFUDevRoot)) {
+                $normalizedMountPath = [System.IO.Path]::GetFullPath($mountPath).TrimEnd('\') + '\'
+                if (-not $normalizedMountPath.StartsWith($normalizedFFUDevRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+                    WriteLog "Skipping mounted image outside current FFUDevelopmentPath: $mountPath"
+                    continue
+                }
+            }
+            try {
+                WriteLog "Dismounting image at $mountPath"
+                Dismount-WindowsImage -Path $mountPath -Discard -ErrorAction Stop | Out-Null
+                WriteLog "Successfully dismounted image at $mountPath"
+            }
+            catch {
+                WriteLog "Warning: Failed to dismount image at '$mountPath': $($_.Exception.Message). If this is a stale or corrupt mount point, run Clear-WindowsCorruptMountPoint."
+            }
         }
-    } 
+    }
     #Remove Mount folder if it exists
-    If (Test-Path -Path $FFUDevelopmentPath\Mount) {
-        WriteLog "Remove $FFUDevelopmentPath\Mount folder"
-        Remove-Item -Path "$FFUDevelopmentPath\Mount" -Recurse -Force
-        WriteLog 'Folder removed'
+    $mountFolderPath = Join-Path -Path $FFUDevelopmentPath -ChildPath 'Mount'
+    If (Test-Path -LiteralPath $mountFolderPath) {
+        try {
+            WriteLog "Remove $mountFolderPath folder"
+            & $removeDirectoryWithRetry $mountFolderPath
+            WriteLog 'Folder removed'
+        }
+        catch {
+            WriteLog "Warning: Failed to remove mount folder '$mountFolderPath': $($_.Exception.Message)"
+        }
     }
     #Remove unused mountpoints
     WriteLog 'Remove unused mountpoints'
