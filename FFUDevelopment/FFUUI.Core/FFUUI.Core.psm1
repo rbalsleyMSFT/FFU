@@ -206,7 +206,7 @@ function Get-GeneralDefaults {
 # Uses Get-Disk to retrieve UniqueId which is more reliable than SerialNumber
 # UniqueId is trimmed to remove the machine name suffix (characters after colon)
 function Get-USBDrives {
-    Get-WmiObject Win32_DiskDrive | Where-Object {
+    Get-CimInstance -ClassName Win32_DiskDrive | Where-Object {
         ($_.MediaType -eq 'Removable Media' -or $_.MediaType -eq 'External hard disk media')
     } | ForEach-Object {
         $size = [math]::Round($_.Size / 1GB, 2)
