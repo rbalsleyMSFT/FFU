@@ -128,4 +128,22 @@ Each item supports the following fields:
 
 `PersistDriveLetter` does not change VHDX cache compatibility. For application builds, temporary runtime artifacts enforce every configured data letter in the build VM after the reusable base has been cached or copied. Before capture, FFU Builder replaces the build-VM manifest with a physical-device manifest for every data partition. Builds without applications stage the physical-device manifest directly when data partitions exist.
 
+## ApplyFFU deployment parameters
+
+These parameters control `ApplyFFU.ps1` in WinPE. `startnet.cmd` supplies them after source selection.
+
+| Parameter | Values | Purpose |
+| --- | --- | --- |
+| `DeploymentSource` | `Usb` or `Network` | Select the source. Default: `Usb`. |
+| `NetworkSharePath` | An available mapped folder | Required for `Network`. Connect the share first. |
+
+To run deployment directly from a WinPE prompt, run PowerShell only after `net use` succeeds:
+
+```cmd
+net use Z: \\server\deployment
+powershell -Noprofile -ExecutionPolicy Bypass -File X:\ApplyFFU.ps1 -DeploymentSource Network -NetworkSharePath "Z:\."
+```
+
+`Z:\.` is the mapped drive root. Network mode stops before disk changes if the path is unavailable or `ScriptLog.txt` cannot be created. See [Quick Start](/FFU/quickstart.html#deploying-from-a-network-share) for the share layout and startup prompts.
+
 {% include page_nav.html %}

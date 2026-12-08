@@ -76,6 +76,25 @@ Then technicians can run:
 .\USBImagingToolCreator.ps1 -DeployISOPath "\\Server\FFUStaging\WinPE_FFU_Deploy_x64.iso" -DisableAutoPlay
 ```
 
+## Use USB or a network share at startup
+
+WinPE asks you to select `Usb` or `Network`. Press Enter to use USB. Network mode connects the share before it runs `ApplyFFU.ps1`.
+
+After you change files in `FFUDevelopment\WinPEDeployFFUFiles`, run this helper again and update your boot media or network boot image. It embeds `ApplyFFU.ps1` at the image root and `startnet.cmd` under `Windows\System32`. For a full FFU build, enable **Create Deployment Media**.
+
+If WinPE needs extra network drivers, put them in `FFUDevelopment\PEDrivers` and run `.\Create-PEMedia.ps1 -CopyPEDrivers $true`. The helper does not add these drivers by default.
+
+To skip the first share-path prompt, set these values in `WinPEDeployFFUFiles\Windows\System32\startnet.cmd` before you rebuild:
+
+```cmd
+set "NetworkShare=\\server\deployment"
+set "NetworkDrive=Z:"
+```
+
+Use your share and an available drive letter. Leave `NetworkShare` empty to ask for it at startup. Use the `net use` prompts for credentials.
+
+For direct network deployment, put FFU files in the share root. The `FFU` subfolder above is for USB media creation. See [Quick Start](/FFU/quickstart.html#deploying-from-a-network-share) for deployment steps and access rights.
+
 ## Logging
 
 `Create-PEMedia.ps1` writes log output to:
