@@ -1197,8 +1197,9 @@ function Register-EventHandlers {
             Update-WindowsSkuCombo -State $localState
             Update-WindowsArchCombo -State $localState
 
-            # Re-evaluate Install Apps dependency when Windows release changes
+            # Re-evaluate Install Apps dependency and optional feature availability when Windows release changes
             Update-InstallAppsState -State $localState
+            Update-OptionalFeaturesAvailability -State $localState
         })
 
     $State.Controls.cmbWindowsVersion.Add_SelectionChanged({
@@ -1209,6 +1210,7 @@ function Register-EventHandlers {
             if ($null -eq $window) { return } # Window might be closing
             $localState = $window.Tag
             Update-WindowsArchCombo -State $localState
+            Update-OptionalFeaturesAvailability -State $localState
         })
 
     $State.Controls.cmbWindowsSKU.Add_SelectionChanged({

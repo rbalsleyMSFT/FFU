@@ -605,6 +605,52 @@ function Get-WindowsSettingsCombos {
     
     # Finally, update the Architecture combo to match the initial state
     Update-WindowsArchCombo -State $State
+    Update-OptionalFeaturesAvailability -State $State
+}
+
+function Update-OptionalFeaturesAvailability {
+    param(
+        [Parameter(Mandatory)]
+        [psobject]$State
+    )
+
+    if ($null -eq $State -or $null -eq $State.Controls -or $null -eq $State.Controls.featureCheckBoxes) {
+        return
+    }
+
+    $appGuardCheckbox = $State.Controls.featureCheckBoxes['Windows-Defender-ApplicationGuard']
+    if ($null -eq $appGuardCheckbox) {
+        return
+    }
+
+    $releaseValue = $null
+    if ($null -ne $State.Controls.cmbWindowsRelease -and $null -ne $State.Controls.cmbWindowsRelease.SelectedItem) {
+        $releaseValue = $State.Controls.cmbWindowsRelease.SelectedItem.Value
+    }
+    $versionValue = $null
+    if ($null -ne $State.Controls.cmbWindowsVersion -and $null -ne $State.Controls.cmbWindowsVersion.SelectedItem) {
+        $versionValue = [string]$State.Controls.cmbWindowsVersion.SelectedItem
+    }
+
+    $isAppGuardRemoved = $false
+    if ($releaseValue -in @(2024, 2025)) {
+        $isAppGuardRemoved = $true
+    }
+    elseif ($releaseValue -eq 11 -and $versionValue -match '^(2[4-9]|[3-9]\d)H[12]$') {
+        $isAppGuardRemoved = $true
+    }
+
+    if ($isAppGuardRemoved) {
+        if ($appGuardCheckbox.IsChecked) {
+            $appGuardCheckbox.IsChecked = $false
+        }
+        $appGuardCheckbox.IsEnabled = $false
+        $appGuardCheckbox.ToolTip = 'Not available in Windows 11 24H2 or later, Windows 11 LTSC 2024, or Windows Server 2025.'
+    }
+    else {
+        $appGuardCheckbox.IsEnabled = $true
+        $appGuardCheckbox.ToolTip = $null
+    }
 }
 
 # Dynamic checkboxes for optional features in Windows Settings tab
@@ -681,6 +727,7 @@ function BuildFeaturesGrid {
         $featuresGrid.Children.Add($chk) | Out-Null
     }
     $parent.Children.Add($featuresGrid) | Out-Null
+    Update-OptionalFeaturesAvailability -State $State
 }
 
 # --------------------------------------------------------------------------

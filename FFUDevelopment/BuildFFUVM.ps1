@@ -4375,12 +4375,43 @@ function Enable-WindowsFeaturesByName {
         [string]$Source
     )
 
-    $FeaturesArray = $FeatureNames.Split(';')
+    $FeaturesArray = @($FeatureNames.Split(';') | ForEach-Object { $_.Trim() } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    if ($FeaturesArray.Count -eq 0) {
+        return
+    }
+
+    # Query available optional features in the offline image once so missing/deprecated features
+    # (such as Windows-Defender-ApplicationGuard on Windows 11 24H2+) warn and skip instead of hard-failing the build.
+    $availableFeatures = @{}
+    try {
+        $imageFeatures = @(Get-WindowsOptionalFeature -Path $WindowsPartition -ErrorAction Stop)
+        foreach ($imageFeature in $imageFeatures) {
+            if (-not [string]::IsNullOrWhiteSpace($imageFeature.FeatureName)) {
+                $availableFeatures[$imageFeature.FeatureName.ToLowerInvariant()] = $imageFeature
+            }
+        }
+    }
+    catch {
+        WriteLog "Warning: Unable to enumerate optional features on '$WindowsPartition' before enabling: $($_.Exception.Message). Proceeding directly."
+    }
 
     # Looping through each feature and enabling it
     foreach ($FeatureName in $FeaturesArray) {
+        if ($availableFeatures.Count -gt 0) {
+            $featureKey = $FeatureName.ToLowerInvariant()
+            if (-not $availableFeatures.ContainsKey($featureKey)) {
+                $skipMessage = "Warning: Windows Optional feature '$FeatureName' is not present in this Windows image and will be skipped."
+                WriteLog $skipMessage
+                Write-Warning $skipMessage
+                continue
+            }
+            if ($availableFeatures[$featureKey].State -eq 'Enabled') {
+                WriteLog "Windows Optional feature '$FeatureName' is already enabled. Skipping."
+                continue
+            }
+        }
         WriteLog "Enabling Windows Optional feature: $FeatureName"
-        Enable-WindowsOptionalFeature -Path $WindowsPartition -FeatureName $FeatureName -All -Source $Source | Out-Null
+        Enable-WindowsOptionalFeature -Path $WindowsPartition -FeatureName $FeatureName -All -Source $Source -ErrorAction Stop | Out-Null
         WriteLog "Done"
     }
 }
