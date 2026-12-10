@@ -2155,109 +2155,269 @@ function Invoke-DriverMsiExtraction {
 	}
 }
 
+function New-DriverWimWorkspace {
+	param([Parameter(Mandatory)][string]$SourcePath, [string]$DriversTempPath)
+
+	$root = Resolve-DriverWorkspaceRoot -DriversFolder $SourcePath -DriversTempPath $DriversTempPath
+	$drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($root))
+	if ($drive.DriveFormat -ne 'NTFS') {
+		$fallback = Resolve-DriverWorkspaceRoot -DriversFolder $SourcePath -DriversTempPath (Join-Path "$env:SystemDrive\" 'FFUDrv')
+		if ([IO.DriveInfo]::new([IO.Path]::GetPathRoot($fallback)).DriveFormat -ne 'NTFS') {
+			throw "Driver WIM verification requires a local NTFS workspace. Neither '$root' nor '$fallback' is on NTFS."
+		}
+		WriteLog "Driver WIM verification requires NTFS. Using '$fallback' instead of '$root'."
+		$root = $fallback
+	}
+	if ($root -eq $SourcePath -or $root.StartsWith("$SourcePath\", [StringComparison]::OrdinalIgnoreCase)) {
+		throw "Driver WIM workspace root '$root' must be outside the model folder '$SourcePath'."
+	}
+
+	$mutex = [Threading.Mutex]::new($false, "Global\FFUDriverWorkspaceRoot_$($root.Substring(0, 1).ToUpperInvariant())")
+	$locked = $false
+	try {
+		try { $locked = $mutex.WaitOne() }
+		catch [Threading.AbandonedMutexException] {
+			$locked = $true
+			WriteLog 'Recovered an abandoned driver workspace-root lock; validating the directory before reuse.'
+		}
+		$null = Resolve-DriverWorkspaceRoot -DriversFolder $SourcePath -DriversTempPath $root
+		$null = [IO.Directory]::CreateDirectory($root)
+		$workPath = Join-Path $root ('w-' + [guid]::NewGuid().ToString('N').Substring(0, 12))
+		$null = New-Item -ItemType Directory -Path $workPath -ErrorAction Stop
+		return $workPath
+	}
+	finally {
+		if ($locked) { $mutex.ReleaseMutex() }
+		$mutex.Dispose()
+	}
+}
+
+function Get-DriverWimInventory {
+	param([Parameter(Mandatory)][string]$Path, [switch]$MountedWim)
+
+	$files = [Collections.Generic.Dictionary[string, long]]::new([StringComparer]::OrdinalIgnoreCase)
+	$directories = [Collections.Generic.List[string]]::new()
+	$bytes = 0L
+	foreach ($item in (Get-ChildItem -LiteralPath $Path -Recurse -Force -ErrorAction Stop)) {
+		if (-not $MountedWim -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+			throw "Cannot stage a reparse point in the driver folder: '$($item.FullName)'."
+		}
+		$relativePath = [IO.Path]::GetRelativePath($Path, $item.FullName)
+		if ($item.PSIsContainer) {
+			$directories.Add($relativePath)
+		}
+		else {
+			$files.Add($relativePath, $item.Length)
+			$bytes += $item.Length
+		}
+	}
+	return [pscustomobject]@{ Files = $files; Directories = $directories; Bytes = $bytes }
+}
+
+function Confirm-DriverWimInventory {
+	param([Parameter(Mandatory)][pscustomobject]$SourceInventory, [Parameter(Mandatory)][string]$MountPath)
+
+	$capturedFiles = (Get-DriverWimInventory -Path $MountPath -MountedWim).Files
+	$mismatches = @(
+		foreach ($entry in $SourceInventory.Files.GetEnumerator()) {
+			if (-not $capturedFiles.ContainsKey($entry.Key)) {
+				"Missing '$($entry.Key)'"
+			}
+			elseif ($capturedFiles[$entry.Key] -ne $entry.Value) {
+				"Wrong size for '$($entry.Key)' (expected $($entry.Value) bytes, found $($capturedFiles[$entry.Key]))"
+			}
+		}
+		foreach ($relativePath in $capturedFiles.Keys) {
+			if (-not $SourceInventory.Files.ContainsKey($relativePath)) { "Unexpected '$relativePath'" }
+		}
+	)
+	if ($mismatches.Count -gt 0) {
+		throw "Driver WIM verification failed ($($mismatches.Count) mismatches): $($mismatches | Select-Object -First 5 | Join-String -Separator '; ')"
+	}
+}
+
+function Publish-DriverWim {
+	param(
+		[Parameter(Mandatory)][string]$VerifiedWimPath,
+		[Parameter(Mandatory)][string]$DestinationPath,
+		[pscustomobject]$DriverOperationContext
+	)
+
+	$preparedPath = $null
+	try {
+		if ($null -ne $DriverOperationContext) {
+			Confirm-DriverOperationActive -Context $DriverOperationContext
+			Confirm-DriverDestinationPath -Context $DriverOperationContext -Path $DestinationPath
+		}
+		$wimLength = (Get-Item -LiteralPath $VerifiedWimPath -ErrorAction Stop).Length
+		$destinationDirectory = [IO.Path]::GetDirectoryName($DestinationPath)
+		if ([IO.Path]::GetPathRoot($VerifiedWimPath) -ne [IO.Path]::GetPathRoot($DestinationPath)) {
+			$null = Get-DriverPathFreeSpace -Path $DestinationPath -RequiredBytes $wimLength
+		}
+		$null = [IO.Directory]::CreateDirectory($destinationDirectory)
+
+		# Moving across volumes may copy the file; keep that copy out of WIM discovery until it is complete.
+		$pendingPath = Join-Path $destinationDirectory ('w-' + [guid]::NewGuid().ToString('N').Substring(0, 12) + '.tmp')
+		$stream = [IO.File]::Open($pendingPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+		$preparedPath = $pendingPath
+		$stream.Dispose()
+		[IO.File]::Move($VerifiedWimPath, $preparedPath, $true)
+		if ((Get-Item -LiteralPath $preparedPath -ErrorAction Stop).Length -ne $wimLength) {
+			throw "The prepared driver WIM does not match the verified file size: '$preparedPath'."
+		}
+		if ($null -ne $DriverOperationContext) { Confirm-DriverOperationActive -Context $DriverOperationContext }
+		[IO.File]::Move($preparedPath, $DestinationPath)
+		$preparedPath = $null
+	}
+	finally {
+		if ($null -ne $preparedPath) {
+			try { [IO.File]::Delete($preparedPath) }
+			catch { WriteLog "Warning: Unable to remove temporary driver WIM '$preparedPath': $($_.Exception.Message)" }
+		}
+	}
+}
+
 function Compress-DriverFolderToWim {
-    [CmdletBinding(SupportsShouldProcess)]
-    param(
-        [Parameter(Mandatory = $true)]
-        [ValidateScript({ Test-Path -Path $_ -PathType Container })]
-        [string]$SourceFolderPath,
+	[CmdletBinding(SupportsShouldProcess)]
+	param(
+		[Parameter(Mandatory)][string]$SourceFolderPath,
+		[Parameter(Mandatory)][string]$DestinationWimPath,
+		[string]$WimName,
+		[string]$WimDescription,
+		[bool]$PreserveSource = $false,
+		[pscustomobject]$DriverOperationContext
+	)
 
-        [Parameter(Mandatory = $true)]
-        [string]$DestinationWimPath,
+	if (-not $PSCmdlet.ShouldProcess("Folder '$SourceFolderPath'", "Compress to WIM '$DestinationWimPath'")) {
+		WriteLog "Skipped compression of '$SourceFolderPath'."
+		return $false
+	}
 
-        [Parameter()]
-        [string]$WimName, # Optional, defaults to folder name
+	$workPath = $null
+	$mountNeedsCleanup = $false
+	$mounted = $false
+	try {
+		$driversTempPath = $null
+		$source = Get-Item -LiteralPath $SourceFolderPath -Force -ErrorAction Stop
+		if ($source -isnot [IO.DirectoryInfo] -or $null -eq $source.Parent -or
+			($source.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+			throw "The driver WIM source must be a model directory, not a drive root or reparse point: '$SourceFolderPath'."
+		}
+		$sourcePath = [IO.Path]::TrimEndingDirectorySeparator($source.FullName)
+		$destinationPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($DestinationWimPath)
+		if ($destinationPath -eq $sourcePath -or $destinationPath.StartsWith("$sourcePath\", [StringComparison]::OrdinalIgnoreCase)) {
+			throw "Driver WIM destination '$destinationPath' must be outside the model folder '$sourcePath'."
+		}
+		if ($null -ne $DriverOperationContext) {
+			Confirm-DriverOperationIdentity -Context $DriverOperationContext
+			Confirm-DriverOperationActive -Context $DriverOperationContext
+			Confirm-DriverDestinationPath -Context $DriverOperationContext -Path $sourcePath
+			Confirm-DriverDestinationPath -Context $DriverOperationContext -Path $destinationPath
+			$driversTempPath = $DriverOperationContext.WorkspaceRoot
+		}
+		if (Test-Path -LiteralPath $destinationPath -ErrorAction Stop) {
+			throw "Driver WIM destination already exists: '$destinationPath'."
+		}
+		if ([string]::IsNullOrWhiteSpace($WimName)) { $WimName = $source.Name }
+		if ([string]::IsNullOrWhiteSpace($WimDescription)) { $WimDescription = $source.Name }
 
-        [Parameter()]
-        [string]$WimDescription, # Optional, defaults to folder name
+		$inventory = Get-DriverWimInventory -Path $sourcePath
+		if ($inventory.Files.Count -eq 0) { throw "No files to capture in '$sourcePath'." }
+		$workPath = New-DriverWimWorkspace -SourcePath $sourcePath -DriversTempPath $driversTempPath
+		$stagePath = Join-Path $workPath 's'
+		$tempWim = Join-Path $workPath 'c.wim'
+		$mountPath = Join-Path $workPath 'm'
+		$scratchPath = Join-Path $workPath 't'
+		$null = Get-DriverPathFreeSpace -Path $stagePath -RequiredBytes (2L * $inventory.Bytes)
+		foreach ($path in @($stagePath, $mountPath, $scratchPath)) { $null = [IO.Directory]::CreateDirectory($path) }
+		foreach ($relativePath in $inventory.Directories) {
+			$null = [IO.Directory]::CreateDirectory([IO.Path]::Combine($stagePath, $relativePath))
+		}
+		foreach ($relativePath in $inventory.Files.Keys) {
+			if ($null -ne $DriverOperationContext) { Confirm-DriverOperationActive -Context $DriverOperationContext }
+			[IO.File]::Copy([IO.Path]::Combine($sourcePath, $relativePath), [IO.Path]::Combine($stagePath, $relativePath))
+		}
 
-        [Parameter()]
-        [bool]$PreserveSource = $false # When $true, do not delete source folder; create marker for deferred cleanup
-    )
+		$dismArgs = @(
+			'/Capture-Image'
+			"/ImageFile:`"$tempWim`""
+			"/CaptureDir:`"$stagePath`""
+			"/Name:`"$WimName`""
+			"/Description:`"$WimDescription`""
+			'/Compress:Max', '/CheckIntegrity', '/Quiet'
+			"/ScratchDir:`"$scratchPath`""
+		)
+		WriteLog "Capturing $($inventory.Files.Count) staged files for '$WimName': dism.exe $($dismArgs -join ' ')"
+		if ($null -ne $DriverOperationContext) { Confirm-DriverOperationActive -Context $DriverOperationContext }
+		$null = Invoke-Process -FilePath 'dism.exe' -ArgumentList $dismArgs -Wait $true -CheckExitCode -ErrorAction Stop
+		if ($null -ne $DriverOperationContext) { Confirm-DriverOperationActive -Context $DriverOperationContext }
 
-    WriteLog "Starting compression of folder '$SourceFolderPath' to '$DestinationWimPath'."
+		$mountNeedsCleanup = $true
+		$null = Mount-WindowsImage -ImagePath $tempWim -Index 1 -Path $mountPath -ReadOnly -ScratchDirectory $scratchPath -ErrorAction Stop
+		$mounted = $true
+		Confirm-DriverWimInventory -SourceInventory $inventory -MountPath $mountPath
+		$null = Dismount-WindowsImage -Path $mountPath -Discard -ScratchDirectory $scratchPath -ErrorAction Stop
+		$mountNeedsCleanup = $false
 
-    # Default WIM Name and Description to the source folder name if not provided
-    $sourceFolderName = Split-Path -Path $SourceFolderPath -Leaf
-    if ([string]::IsNullOrWhiteSpace($WimName)) {
-        $WimName = $sourceFolderName
-        WriteLog "WIM Name not provided, defaulting to source folder name: '$WimName'."
-    }
-    if ([string]::IsNullOrWhiteSpace($WimDescription)) {
-        $WimDescription = $sourceFolderName
-        WriteLog "WIM Description not provided, defaulting to source folder name: '$WimDescription'."
-    }
-
-    # Ensure destination directory exists
-    $destinationDir = Split-Path -Path $DestinationWimPath -Parent
-    if (-not (Test-Path -Path $destinationDir -PathType Container)) {
-        WriteLog "Creating destination directory: $destinationDir"
-        try {
-            New-Item -Path $destinationDir -ItemType Directory -Force -ErrorAction Stop | Out-Null
-        }
-        catch {
-            WriteLog "Failed to create destination directory '$destinationDir': $($_.Exception.Message)"
-            return $false # Indicate failure
-        }
-    }
-
-    if ($PSCmdlet.ShouldProcess("Folder '$SourceFolderPath'", "Compress to WIM '$DestinationWimPath'")) {
-        try {
-            # Construct arguments for dism.exe
-            $dismArgs = "/Capture-Image /ImageFile:`"$DestinationWimPath`" /CaptureDir:`"$SourceFolderPath`" /Name:`"$WimName`" /Description:`"$WimDescription`" /Compress:Max /CheckIntegrity /Quiet"
-            
-            WriteLog "Executing dism.exe via Invoke-Process with arguments:"
-            WriteLog "dism.exe $dismArgs"
-
-            # Call Invoke-Process (assumed to be available from FFUUI.Core.psm1 or another imported module)
-            # Invoke-Process is expected to throw an exception for non-zero exit codes.
-			$null = Invoke-Process -FilePath "dism.exe" -ArgumentList $dismArgs -Wait $true -CheckExitCode -ErrorAction Stop
-            
-            WriteLog "Successfully compressed '$SourceFolderPath' to '$DestinationWimPath' using dism.exe."
-            
-            # Remove the source folder after successful compression
-            if ($PreserveSource) {
-                WriteLog "Preserving source driver folder for deferred WinPE driver harvesting: $SourceFolderPath"
-                try {
-                    $markerFile = Join-Path -Path $SourceFolderPath -ChildPath '__PreservedForPEDrivers.txt'
-                    if (-not (Test-Path -Path $markerFile -PathType Leaf)) {
-                        New-Item -Path $markerFile -ItemType File -Force | Out-Null
-                        WriteLog "Created preservation marker file: $markerFile"
-                    }
-                }
-                catch {
-                    WriteLog "Warning: Failed to create preservation marker in $SourceFolderPath. Error: $($_.Exception.Message)"
-                }
-            }
-            else {
-                WriteLog "Removing source driver folder: $SourceFolderPath"
-                try {
-                    Remove-Item -Path $SourceFolderPath -Recurse -Force -ErrorAction Stop
-                    WriteLog "Successfully removed source folder '$SourceFolderPath'."
-                }
-                catch {
-                    WriteLog "Warning: Failed to remove source folder '$SourceFolderPath'. Error: $($_.Exception.Message)"
-                    # Do not fail the whole operation, just log a warning.
-                }
-            }
-
-            return $true # Indicate success
-        }
-        catch {
-            WriteLog "Failed to compress folder '$SourceFolderPath' to WIM '$DestinationWimPath' using dism.exe."
-            WriteLog "Error details: $($_.Exception.Message)"
-            # Check if the error message contains details about the DISM log (dism.exe output might be in the exception)
-            if ($_.Exception.Message -match 'DISM log file can be found at (.*)') {
-                $dismLogPath = $matches[1].Trim()
-                WriteLog "Check the DISM log for more details: $dismLogPath"
-            }
-            return $false # Indicate failure
-        }
-    }
-    else {
-        WriteLog "Compression operation skipped due to -WhatIf."
-        return $false # Indicate skipped operation
-    }
+		Publish-DriverWim -VerifiedWimPath $tempWim -DestinationPath $destinationPath -DriverOperationContext $DriverOperationContext
+		WriteLog "Verified and published driver WIM '$destinationPath' ($($inventory.Files.Count) files)."
+		try {
+			if ($null -ne $DriverOperationContext) { Confirm-DriverDestinationPath -Context $DriverOperationContext -Path $sourcePath }
+			if ($PreserveSource) {
+				$markerPath = Join-Path $sourcePath '__PreservedForPEDrivers.txt'
+				if (-not (Test-Path -LiteralPath $markerPath -PathType Leaf -ErrorAction Stop)) {
+					$null = New-Item -Path $markerPath -ItemType File -ErrorAction Stop
+				}
+				WriteLog "Preserving '$sourcePath' for deferred PE driver harvesting."
+			}
+			else {
+				Remove-Item -LiteralPath $sourcePath -Recurse -Force -ErrorAction Stop
+			}
+		}
+		catch { WriteLog "Warning: Driver WIM was published, but source cleanup failed for '$sourcePath': $($_.Exception.Message)" }
+		return $true
+	}
+	catch {
+		WriteLog "Failed to compress '$SourceFolderPath' to '$DestinationWimPath': $($_.Exception.Message)"
+		Write-Warning "Driver WIM compression failed for '$SourceFolderPath'. See the FFU log."
+		return $false
+	}
+	finally {
+		if ($mountNeedsCleanup) {
+			try {
+				if (-not $mounted) {
+					foreach ($image in @(Get-WindowsImage -Mounted -ErrorAction Stop)) {
+						if ([string]::IsNullOrWhiteSpace($image.Path)) { throw 'DISM returned a mounted image without a path.' }
+						if ([IO.Path]::GetFullPath($image.Path).TrimEnd('\') -eq $mountPath) {
+							$mounted = $true
+							break
+						}
+					}
+				}
+				if ($mounted) { $null = Dismount-WindowsImage -Path $mountPath -Discard -ScratchDirectory $scratchPath -ErrorAction Stop }
+				$mountNeedsCleanup = $false
+			}
+			catch {
+				WriteLog "Unable to discard or confirm the state of the driver WIM mount '$mountPath': $($_.Exception.Message)"
+				Write-Warning "Driver WIM workspace retained at '$workPath' because mount cleanup could not be confirmed."
+			}
+		}
+		if ($null -ne $workPath -and -not $mountNeedsCleanup) {
+			try {
+				$root = [IO.Path]::GetDirectoryName($workPath)
+				$null = Resolve-DriverWorkspaceRoot -DriversFolder $sourcePath -DriversTempPath $root
+				if ((Get-Item -LiteralPath $workPath -Force -ErrorAction Stop).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+					throw "Refusing cleanup through a reparse point: '$workPath'."
+				}
+				Remove-Item -LiteralPath $workPath -Recurse -Force -ErrorAction Stop
+				Remove-DriverWorkspaceRoot -Path $root
+			}
+			catch {
+				WriteLog "Driver WIM workspace cleanup failed at '$workPath': $($_.Exception.Message)"
+				Write-Warning "Unable to clean the driver WIM workspace at '$workPath'. See the FFU log."
+			}
+		}
+	}
 }
 
 # --------------------------------------------------------------------------

@@ -168,7 +168,8 @@ function Save-DellDriversTask {
                 $srcPath = Join-Path $makeDriversPath $sanitizedModelName
                 if ($null -ne $ProgressQueue) { Invoke-ProgressUpdate -ProgressQueue $ProgressQueue -Identifier $modelDisplay -Status 'Compressing existing...' }
                 try {
-					if (-not (Compress-DriverFolderToWim -SourceFolderPath $srcPath -DestinationWimPath $wimPath -WimName $modelDisplay -WimDescription "Drivers for $modelDisplay" -PreserveSource:$PreserveSourceOnCompress -ErrorAction Stop)) { throw 'Driver folder compression failed. See the FFU log.' }
+					if (-not (Compress-DriverFolderToWim -SourceFolderPath $srcPath -DestinationWimPath $wimPath -WimName $modelDisplay -WimDescription "Drivers for $modelDisplay" `
+						-PreserveSource:$PreserveSourceOnCompress -DriverOperationContext $DriverOperationContext -ErrorAction Stop)) { throw 'Driver folder compression failed. See the FFU log.' }
                     $existing.Status = 'Compression successful'
                     $existing.DriverPath = $wimRelativePath
                     $existing.Success = $true
@@ -375,7 +376,8 @@ function Save-DellDriversTask {
             if ($null -ne $ProgressQueue) { Invoke-ProgressUpdate -ProgressQueue $ProgressQueue -Identifier $modelDisplay -Status 'Compressing...' }
             $wimPath = Join-Path $makeDriversPath "$sanitizedModelName.wim"
             try {
-				if (-not (Compress-DriverFolderToWim -SourceFolderPath $modelPath -DestinationWimPath $wimPath -WimName $modelDisplay -WimDescription $modelDisplay -PreserveSource:$PreserveSourceOnCompress -ErrorAction Stop)) { throw 'Driver folder compression failed. See the FFU log.' }
+				if (-not (Compress-DriverFolderToWim -SourceFolderPath $modelPath -DestinationWimPath $wimPath -WimName $modelDisplay -WimDescription $modelDisplay `
+					-PreserveSource:$PreserveSourceOnCompress -DriverOperationContext $DriverOperationContext -ErrorAction Stop)) { throw 'Driver folder compression failed. See the FFU log.' }
                 $driverRelativePath = Join-Path $make "$sanitizedModelName.wim"
                 $statusFinal = 'Completed & Compressed'
             }

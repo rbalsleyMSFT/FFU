@@ -79,7 +79,8 @@ function Save-MicrosoftDriversTask {
                 WriteLog "Attempting compression of existing folder '$sourceFolderPath' to '$wimFilePath'."
                 if ($null -ne $ProgressQueue) { Invoke-ProgressUpdate -ProgressQueue $ProgressQueue -Identifier $modelName -Status "Compressing existing..." }
                 try {
-					if (-not (Compress-DriverFolderToWim -SourceFolderPath $sourceFolderPath -DestinationWimPath $wimFilePath -WimName $modelName -WimDescription "Drivers for $modelName" -PreserveSource:$PreserveSourceOnCompress -ErrorAction Stop)) { throw 'Driver folder compression failed. See the FFU log.' }
+					if (-not (Compress-DriverFolderToWim -SourceFolderPath $sourceFolderPath -DestinationWimPath $wimFilePath -WimName $modelName -WimDescription "Drivers for $modelName" `
+						-PreserveSource:$PreserveSourceOnCompress -DriverOperationContext $DriverOperationContext -ErrorAction Stop)) { throw 'Driver folder compression failed. See the FFU log.' }
                     $existingDriver.Status = "Compression successful"
                     $existingDriver.DriverPath = $wimRelativePath
                     $existingDriver.Success = $true
@@ -328,7 +329,8 @@ function Save-MicrosoftDriversTask {
                     WriteLog "Compressing '$modelPath' to '$destinationWimPath'..."
                     try {
                         # Use the function from the imported common module
-                        $compressResult = Compress-DriverFolderToWim -SourceFolderPath $modelPath -DestinationWimPath $destinationWimPath -WimName $modelName -WimDescription $modelName -PreserveSource:$PreserveSourceOnCompress -ErrorAction Stop
+						$compressResult = Compress-DriverFolderToWim -SourceFolderPath $modelPath -DestinationWimPath $destinationWimPath -WimName $modelName -WimDescription $modelName `
+							-PreserveSource:$PreserveSourceOnCompress -DriverOperationContext $DriverOperationContext -ErrorAction Stop
                         if ($compressResult) {
 							$driverRelativePath = Join-Path -Path $make -ChildPath $wimFileName
                             WriteLog "Compression successful for '$modelName'."
