@@ -100,6 +100,74 @@ function Search-WingetApps {
     }
 }
 
+function ConvertTo-WingetListItem {
+	param(
+		[Parameter(Mandatory)]
+		[pscustomobject]$App,
+		[string]$DefaultArchitecture
+	)
+
+	$source = $App.source
+	$architecture = if ($source -eq 'msstore') {
+		'NA'
+	}
+	elseif ($App.PSObject.Properties['architecture']) {
+		$App.architecture
+	}
+	else {
+		$DefaultArchitecture
+	}
+	$arguments = $App.Arguments
+	$canEditArguments = $source -eq 'winget' -and ($null -eq $arguments -or $arguments -is [string])
+	$readOnlyArguments = $null
+	if (-not $canEditArguments) {
+		$readOnlyArguments = $arguments
+	}
+
+	[pscustomobject]@{
+		IsSelected             = $true
+		Name                   = $App.name
+		Id                     = $App.id
+		Version                = ''
+		Source                 = $source
+		Architecture           = $architecture
+		AdditionalExitCodes    = if ($App.PSObject.Properties['AdditionalExitCodes']) { $App.AdditionalExitCodes } else { '' }
+		IgnoreNonZeroExitCodes = if ($App.PSObject.Properties['IgnoreNonZeroExitCodes']) { [bool]$App.IgnoreNonZeroExitCodes } else { $false }
+		Arguments              = if ($canEditArguments) { [string]$arguments } else { '' }
+		CanEditArguments       = $canEditArguments
+		ReadOnlyArguments      = $readOnlyArguments
+		CommandLine            = $App.CommandLine
+		DownloadStatus         = ''
+	}
+}
+
+function New-WingetAppList {
+	param([object[]]$SelectedApps)
+
+	@{
+		apps = @($SelectedApps | ForEach-Object {
+			$app = [ordered]@{
+				name                   = ConvertTo-SafeName -Name $_.Name
+				id                     = $_.Id
+				source                 = $_.Source.ToLower()
+				architecture           = $_.Architecture
+				AdditionalExitCodes    = if ($_.PSObject.Properties['AdditionalExitCodes']) { $_.AdditionalExitCodes } else { '' }
+				IgnoreNonZeroExitCodes = if ($_.PSObject.Properties['IgnoreNonZeroExitCodes']) { [bool]$_.IgnoreNonZeroExitCodes } else { $false }
+			}
+			if ($_.Source -eq 'winget' -and $_.CanEditArguments -and -not [string]::IsNullOrWhiteSpace($_.Arguments)) {
+				$app['Arguments'] = $_.Arguments
+			}
+			elseif ($null -ne $_.ReadOnlyArguments) {
+				$app['Arguments'] = $_.ReadOnlyArguments
+			}
+			if ($null -ne $_.CommandLine) {
+				$app['CommandLine'] = $_.CommandLine
+			}
+			$app
+		})
+	}
+}
+
 # Function to save selected apps to JSON
 function Save-WingetList {
     param(
@@ -113,18 +181,7 @@ function Save-WingetList {
             return
         }
 
-        $appList = @{
-            apps = @($selectedApps | ForEach-Object {
-                    [ordered]@{
-                        name                   = (ConvertTo-SafeName -Name $_.Name)
-                        id                     = $_.Id
-                        source                 = $_.Source.ToLower()
-                        architecture           = $_.Architecture
-                        AdditionalExitCodes    = if ($_.PSObject.Properties['AdditionalExitCodes']) { $_.AdditionalExitCodes } else { "" }
-                        IgnoreNonZeroExitCodes = if ($_.PSObject.Properties['IgnoreNonZeroExitCodes']) { [bool]$_.IgnoreNonZeroExitCodes } else { $false }
-                    }
-                })
-        }
+		$appList = New-WingetAppList -SelectedApps $selectedApps
 
         # Default the save dialog to the configured Winget app list path.
         $currentPath = $State.Controls.txtAppListJsonPath.Text
@@ -141,7 +198,7 @@ function Save-WingetList {
         $sfd.FileName = $fileName
 
         if ($sfd.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
-            $appList | ConvertTo-Json -Depth 10 | Set-Content $sfd.FileName -Encoding UTF8
+			$appList | ConvertTo-Json -Depth 10 | Set-Content $sfd.FileName -Encoding UTF8 -ErrorAction Stop
             $State.Controls.txtAppListJsonPath.Text = $sfd.FileName
             Show-FFUDialog -Owner $State.Window -Message "Winget app list saved successfully." -Title "Success" -Icon Information | Out-Null
         }
@@ -180,18 +237,7 @@ function Import-WingetList {
                 $defaultArch = $State.Controls.cmbWindowsArch.SelectedItem
 
                 foreach ($appInfo in $importedAppsData.apps) {
-                    $arch = if ($appInfo.source -eq 'msstore') { 'NA' } else { if ($appInfo.PSObject.Properties['architecture']) { $appInfo.architecture } else { $defaultArch } }
-                    $newAppListForItemsSource.Add([PSCustomObject]@{
-                            IsSelected               = $true
-                            Name                     = $appInfo.name
-                            Id                       = $appInfo.id
-                            Version                  = ""
-                            Source                   = $appInfo.source
-                            Architecture             = $arch
-                            AdditionalExitCodes      = if ($appInfo.PSObject.Properties['AdditionalExitCodes']) { $appInfo.AdditionalExitCodes } else { "" }
-                            IgnoreNonZeroExitCodes   = if ($appInfo.PSObject.Properties['IgnoreNonZeroExitCodes']) { [bool]$appInfo.IgnoreNonZeroExitCodes } else { $false }
-                            DownloadStatus           = ""
-                        })
+					$newAppListForItemsSource.Add((ConvertTo-WingetListItem -App $appInfo -DefaultArchitecture $defaultArch))
                 }
             }
 
@@ -238,6 +284,10 @@ function Search-WingetPackagesPublic {
                 Architecture             = [string]$arch
                 AdditionalExitCodes      = [string]::Empty
                 IgnoreNonZeroExitCodes   = [bool]$false
+				Arguments                = [string]::Empty
+				CanEditArguments         = $_.Source -eq 'winget'
+				ReadOnlyArguments        = $null
+				CommandLine              = $null
                 DownloadStatus           = [string]::Empty
             }
         } -ThrottleLimit 20
@@ -604,40 +654,21 @@ function Invoke-WingetDownload {
         # Select only necessary properties before passing to Invoke-ParallelProcessing
         $itemsToProcess = $selectedApps | Select-Object Name, Id, Source, Version, Architecture # Include Version and Architecture if needed
 
-        # Before downloading, persist the selected apps to AppList.json including exit-code fields (parity with Save-WingetList)
-        try {
-            # Determine AppList.json path; default if empty
-            if ([string]::IsNullOrWhiteSpace($localAppListJsonPath)) {
-                $localAppListJsonPath = Join-Path -Path $localAppsPath -ChildPath "AppList.json"
-                $taskArguments.AppListJsonPath = $localAppListJsonPath
-                WriteLog "AppListJsonPath was empty. Defaulting to: $localAppListJsonPath"
-            }
+		# Save the selected apps and their install settings before starting downloads.
+		if ([string]::IsNullOrWhiteSpace($localAppListJsonPath)) {
+			$localAppListJsonPath = Join-Path -Path $localAppsPath -ChildPath "AppList.json"
+			$taskArguments.AppListJsonPath = $localAppListJsonPath
+			WriteLog "AppListJsonPath was empty. Defaulting to: $localAppListJsonPath"
+		}
 
-            # Build apps payload from current selection, preserving AdditionalExitCodes/IgnoreNonZeroExitCodes
-            $appListToSave = @{
-                apps = @($selectedApps | ForEach-Object {
-                        [ordered]@{
-                            name                   = (ConvertTo-SafeName -Name $_.Name)
-                            id                     = $_.Id
-                            source                 = $_.Source.ToLower()
-                            architecture           = $_.Architecture
-                            AdditionalExitCodes    = if ($_.PSObject.Properties['AdditionalExitCodes']) { $_.AdditionalExitCodes } else { "" }
-                            IgnoreNonZeroExitCodes = if ($_.PSObject.Properties['IgnoreNonZeroExitCodes']) { [bool]$_.IgnoreNonZeroExitCodes } else { $false }
-                        }
-                    })
-            }
-
-            # Ensure destination directory exists and write AppList.json
-            $destDir = Split-Path -Parent $localAppListJsonPath
-            if (-not (Test-Path -LiteralPath $destDir)) {
-                [void][System.IO.Directory]::CreateDirectory($destDir)
-            }
-            $appListToSave | ConvertTo-Json -Depth 10 | Set-Content -Path $localAppListJsonPath -Encoding UTF8
-            WriteLog "Persisted AppList.json with selected apps and exit-code fields to: $localAppListJsonPath"
-        }
-        catch {
-            WriteLog "Warning: Failed to persist AppList.json prior to download. Error: $($_.Exception.Message)"
-        }
+		$appListToSave = New-WingetAppList -SelectedApps $selectedApps
+		$destDir = Split-Path -Parent $localAppListJsonPath
+		if (-not [string]::IsNullOrWhiteSpace($destDir) -and -not (Test-Path -LiteralPath $destDir)) {
+			[void][System.IO.Directory]::CreateDirectory($destDir)
+		}
+		$appListToSave | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $localAppListJsonPath -Encoding UTF8 -ErrorAction Stop
+		$State.Controls.txtAppListJsonPath.Text = $localAppListJsonPath
+		WriteLog "Persisted selected WinGet apps to: $localAppListJsonPath"
 
         # Invoke the centralized parallel processing function
         # Pass task type and task-specific arguments

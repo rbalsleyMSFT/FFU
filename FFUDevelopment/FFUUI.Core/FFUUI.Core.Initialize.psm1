@@ -1014,6 +1014,32 @@ function Initialize-DynamicUIElements {
     $wingetGridView.Columns.Add($ignoreColumn)
     # --- END: Add Ignore Non-Zero Exit Codes Column ---
 
+	$argumentColumn = [System.Windows.Controls.GridViewColumn]::new()
+	$argumentColumn.Header = [System.Windows.Controls.GridViewColumnHeader]@{
+		Content                    = 'Argument Override'
+		Tag                        = 'Arguments'
+		HorizontalContentAlignment = [System.Windows.HorizontalAlignment]::Left
+		Padding                    = [System.Windows.Thickness]::new(5, 2, 5, 2)
+	}
+	$argumentColumn.Width = 240
+
+	$argumentTextBoxFactory = [System.Windows.FrameworkElementFactory]::new([System.Windows.Controls.TextBox])
+	$argumentBinding = [System.Windows.Data.Binding]@{
+		Path                = [System.Windows.PropertyPath]::new('Arguments')
+		Mode                = [System.Windows.Data.BindingMode]::TwoWay
+		UpdateSourceTrigger = [System.Windows.Data.UpdateSourceTrigger]::PropertyChanged
+	}
+	$argumentTextBoxFactory.SetBinding([System.Windows.Controls.TextBox]::TextProperty, $argumentBinding)
+	$argumentTextBoxFactory.SetBinding([System.Windows.UIElement]::IsEnabledProperty, [System.Windows.Data.Binding]::new('CanEditArguments'))
+	$argumentTextBoxFactory.SetValue([System.Windows.Automation.AutomationProperties]::NameProperty, 'Argument Override')
+	$argumentTextBoxFactory.SetValue([System.Windows.FrameworkElement]::ToolTipProperty, 'Enter installer switches for a Winget EXE or MSI. Leave blank for defaults. FFU supplies the MSI path.')
+
+	$argumentCellTemplate = [System.Windows.DataTemplate]::new()
+	$argumentCellTemplate.VisualTree = $argumentTextBoxFactory
+	$argumentColumn.CellTemplate = $argumentCellTemplate
+	$argumentColumnIndex = $wingetGridView.Columns.Count
+	$wingetGridView.Columns.Add($argumentColumn)
+
     Add-SortableColumn -gridView $wingetGridView -header "Download Status" -binding "DownloadStatus" -width 150 -headerHorizontalAlignment Left
     $State.Controls.lstWingetResults.AddHandler(
         [System.Windows.Controls.GridViewColumnHeader]::ClickEvent,
@@ -1032,7 +1058,7 @@ function Initialize-DynamicUIElements {
     )
 
     # Keep Winget result columns sized to the current visible content.
-    Enable-ListViewColumnAutoResize -ListView $State.Controls.lstWingetResults -FixedColumnIndexes @(0)
+	Enable-ListViewColumnAutoResize -ListView $State.Controls.lstWingetResults -FixedColumnIndexes @(0, $argumentColumnIndex)
 
     # BYO Applications ListView setup
     $byoAppsGridView = New-Object System.Windows.Controls.GridView

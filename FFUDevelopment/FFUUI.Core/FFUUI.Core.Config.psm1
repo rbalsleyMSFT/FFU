@@ -2135,20 +2135,7 @@ function Import-ConfigSupplementalAssets {
                     $defaultArch = $State.Controls.cmbWindowsArch.SelectedItem
                     $appsBuffer = [System.Collections.Generic.List[object]]::new()
                     foreach ($appInfo in $importedAppsData.apps) {
-                        $arch = if ($appInfo.source -eq 'msstore') { 'NA' } else {
-                            if ($appInfo.PSObject.Properties['architecture']) { $appInfo.architecture } else { $defaultArch }
-                        }
-                        $appsBuffer.Add([PSCustomObject]@{
-                                IsSelected               = $true
-                                Name                     = $appInfo.name
-                                Id                       = $appInfo.id
-                                Version                  = ""
-                                Source                   = $appInfo.source
-                                Architecture             = $arch
-                                AdditionalExitCodes      = if ($appInfo.PSObject.Properties['AdditionalExitCodes']) { $appInfo.AdditionalExitCodes } else { "" }
-                                IgnoreNonZeroExitCodes   = if ($appInfo.PSObject.Properties['IgnoreNonZeroExitCodes']) { [bool]$appInfo.IgnoreNonZeroExitCodes } else { $false }
-                                DownloadStatus           = ""
-                            })
+						$appsBuffer.Add((ConvertTo-WingetListItem -App $appInfo -DefaultArchitecture $defaultArch))
                     }
                     $State.Controls.lstWingetResults.ItemsSource = $appsBuffer.ToArray()
                     Request-ListViewColumnAutoResize -ListView $State.Controls.lstWingetResults

@@ -1635,7 +1635,7 @@ function Register-EventHandlers {
         })
     $State.Controls.lstWingetResults.Add_PreviewKeyDown({
             param($eventSource, $keyEvent)
-            if ($keyEvent.Key -eq 'Space') {
+			if ($keyEvent.Key -eq 'Space' -and $keyEvent.OriginalSource -isnot [System.Windows.Controls.Primitives.TextBoxBase]) {
                 $window = [System.Windows.Window]::GetWindow($eventSource)
                 $localState = $window.Tag
                 Invoke-ListViewItemToggle -ListView $eventSource -State $localState -HeaderCheckBoxKeyName 'chkSelectAllWingetResults'

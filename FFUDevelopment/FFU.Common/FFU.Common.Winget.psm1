@@ -24,7 +24,8 @@ function Get-Application {
         [string]$WindowsArch,
         [Parameter(Mandatory = $true)]
         [string]$OrchestrationPath,
-        [switch]$SkipWin32Json
+        [switch]$SkipWin32Json,
+		[string]$InstallerArguments
     )
 
     # Block Company Portal from winget source
@@ -60,12 +61,12 @@ function Get-Application {
                     if ($archFolders) {
                         foreach ($archFolder in $archFolders) {
                             WriteLog "Adding silent install command for pre-downloaded $AppName ($($archFolder.Name)) to $OrchestrationPath\WinGetWin32Apps.json"
-                            Add-Win32SilentInstallCommand -AppFolder $AppName -AppFolderPath $archFolder.FullName -OrchestrationPath $OrchestrationPath -SubFolder $archFolder.Name | Out-Null
+							Add-Win32SilentInstallCommand -AppFolder $AppName -AppFolderPath $archFolder.FullName -OrchestrationPath $OrchestrationPath -SubFolder $archFolder.Name -InstallerArguments $InstallerArguments | Out-Null
                         }
                     }
                     else {
                         WriteLog "Adding silent install command for pre-downloaded $AppName to $OrchestrationPath\WinGetWin32Apps.json"
-                        Add-Win32SilentInstallCommand -AppFolder $AppName -AppFolderPath $win32BasePath -OrchestrationPath $OrchestrationPath | Out-Null
+						Add-Win32SilentInstallCommand -AppFolder $AppName -AppFolderPath $win32BasePath -OrchestrationPath $OrchestrationPath -InstallerArguments $InstallerArguments | Out-Null
                     }
                 }
             }
@@ -209,6 +210,9 @@ function Get-Application {
         }
         
         if ($isUwpApp -and $appFolderPath -match 'Win32') {
+			if (-not $SkipWin32Json -and -not [string]::IsNullOrWhiteSpace($InstallerArguments)) {
+				WriteLog "Arguments are not applied to '$AppName': MSIX/AppX provisioning does not run a Win32 installer."
+			}
             # Handle UWP apps
             $NewAppPath = "$AppsPath\MSStore\$AppName"
             WriteLog "$AppName is a UWP app. Moving to $NewAppPath"
@@ -232,7 +236,7 @@ function Get-Application {
                 }
                 else {
                     WriteLog "$AppName is a Win32 app. Adding silent install command to $OrchestrationPath\WinGetWin32Apps.json"
-                    $result = Add-Win32SilentInstallCommand -AppFolder $AppName -AppFolderPath $appFolderPath -OrchestrationPath $OrchestrationPath -SubFolder $subFolderForCommand
+					$result = Add-Win32SilentInstallCommand -AppFolder $AppName -AppFolderPath $appFolderPath -OrchestrationPath $OrchestrationPath -SubFolder $subFolderForCommand -InstallerArguments $InstallerArguments
                 }
             }
             else {
@@ -371,6 +375,9 @@ function Start-WingetAppDownloadTask {
     $appName = $ApplicationItemData.Name
     $appId = $ApplicationItemData.Id
     $source = $ApplicationItemData.Source
+	$installerArguments = if ($source -eq 'winget' -and $ApplicationItemData.PSObject.Properties['InstallerArguments']) {
+		$ApplicationItemData.InstallerArguments
+	}
     $status = "Checking..."
     $resultCode = -1
     $sanitizedAppName = ConvertTo-SafeName -Name $appName
@@ -468,7 +475,7 @@ function Start-WingetAppDownloadTask {
                                 }
 
                                 WriteLog "Adding silent install command for pre-downloaded $sanitizedAppName ($($archFolder.Name)) to $OrchestrationPath\WinGetWin32Apps.json"
-                                $addResult = Add-Win32SilentInstallCommand -AppFolder $sanitizedAppName -AppFolderPath $archFolder.FullName -OrchestrationPath $OrchestrationPath -SubFolder $archFolder.Name -SkipRemoveOnFailure
+								$addResult = Add-Win32SilentInstallCommand -AppFolder $sanitizedAppName -AppFolderPath $archFolder.FullName -OrchestrationPath $OrchestrationPath -SubFolder $archFolder.Name -InstallerArguments $installerArguments -SkipRemoveOnFailure
                                 if ($addResult -ne 0) {
                                     $status = "Error: Failed to generate silent install command for $sanitizedAppName ($($archFolder.Name))"
                                     WriteLog $status
@@ -488,7 +495,7 @@ function Start-WingetAppDownloadTask {
                             }
 
                             WriteLog "Adding silent install command for pre-downloaded $sanitizedAppName to $OrchestrationPath\WinGetWin32Apps.json"
-                            $addResult = Add-Win32SilentInstallCommand -AppFolder $sanitizedAppName -AppFolderPath $appFolder -OrchestrationPath $OrchestrationPath -SkipRemoveOnFailure
+							$addResult = Add-Win32SilentInstallCommand -AppFolder $sanitizedAppName -AppFolderPath $appFolder -OrchestrationPath $OrchestrationPath -InstallerArguments $installerArguments -SkipRemoveOnFailure
                             if ($addResult -ne 0) {
                                 $status = "Error: Failed to generate silent install command for $sanitizedAppName"
                                 WriteLog $status
@@ -513,6 +520,9 @@ function Start-WingetAppDownloadTask {
                 $folderSize = (Get-ChildItem -Path $appFolder -Recurse | Measure-Object -Property Length -Sum -ErrorAction SilentlyContinue).Sum
                 if ($folderSize -gt 1MB) {
                     $appFound = $true
+					if (-not $SkipWin32Json -and -not [string]::IsNullOrWhiteSpace($installerArguments)) {
+						WriteLog "Arguments are not applied to '$appName': MSIX/AppX provisioning does not run a Win32 installer."
+					}
                     $status = "Already downloaded (MSStore)"
                     Invoke-ProgressUpdate -ProgressQueue $ProgressQueue -Identifier $appId -Status $status
                     WriteLog "Found '$appName' content in '$appFolder'."
@@ -628,6 +638,7 @@ function Start-WingetAppDownloadTask {
                     ApplicationArch   = $ApplicationItemData.Architecture
                     WindowsArch       = $WindowsArch
                     OrchestrationPath = $OrchestrationPath
+					InstallerArguments = $installerArguments
                     ErrorAction       = 'Stop'
                 }
                 if ($SkipWin32Json) {
@@ -719,6 +730,16 @@ function Start-WingetAppDownloadTask {
     return @{ Id = $appId; Status = $status; ResultCode = $resultCode }
 }
 
+function Get-WinGetGeneratedInstallerArguments {
+	param([pscustomobject]$App)
+
+	if ($App.source -eq 'winget' -and $App.PSObject.Properties['Arguments'] -and $App.Arguments -is [string] -and
+		(-not $App.PSObject.Properties['CommandLine'] -or [string]::IsNullOrWhiteSpace($App.CommandLine)) -and
+		-not [string]::IsNullOrWhiteSpace($App.Arguments)) {
+		return $App.Arguments
+	}
+}
+
 function Get-Apps {
     [CmdletBinding()]
     param (
@@ -778,10 +799,11 @@ function Get-Apps {
     $itemsToProcess = $apps.apps | ForEach-Object {
         $appArch = if ($_.PSObject.Properties['architecture']) { $_.architecture } else { $WindowsArch }
         [PSCustomObject]@{
-            Name         = $_.name
-            Id           = $_.id
-            Source       = $_.source
-            Architecture = $appArch
+			Name               = $_.name
+			Id                 = $_.id
+			Source             = $_.source
+			Architecture       = $appArch
+			InstallerArguments = Get-WinGetGeneratedInstallerArguments -App $_
         }
     }
     
@@ -813,16 +835,14 @@ function Get-Apps {
     
     WriteLog "Parallel download of applications completed."
     
-    # Post-processing: Override CommandLine / Arguments from AppList.json if provided
-    # Users may supply custom silent install commands or arguments. These optional
-    # properties (CommandLine, Arguments) in AppList.json replace the auto-generated
-    # values in WinGetWin32Apps.json. Keyed by Name.
+	# Apply raw overrides not handled during command generation, along with exit-code settings.
     try {
         $overrideMap = @{}
         foreach ($app in $apps.apps) {
             if ($app.source -in @('winget', 'msstore')) {
                 $hasCmd = ($app.PSObject.Properties['CommandLine'] -and -not [string]::IsNullOrWhiteSpace($app.CommandLine))
-                $hasArgs = ($app.PSObject.Properties['Arguments'] -and -not [string]::IsNullOrWhiteSpace($app.Arguments))
+				$hasArgs = ($app.PSObject.Properties['Arguments'] -and -not [string]::IsNullOrWhiteSpace($app.Arguments) -and
+					-not (Get-WinGetGeneratedInstallerArguments -App $app))
                 $hasAdd = ($app.PSObject.Properties['AdditionalExitCodes'] -and -not [string]::IsNullOrWhiteSpace($app.AdditionalExitCodes))
                 $hasIgnore = ($app.PSObject.Properties['IgnoreNonZeroExitCodes'])
                 if ($hasCmd -or $hasArgs -or $hasAdd -or $hasIgnore) {
@@ -1466,6 +1486,42 @@ function Add-Win32DependencySilentInstallCommands {
     return 0
 }
     
+function Test-WinGetMsiExplicitTarget {
+	param(
+		[string]$Arguments,
+		[string]$AppName
+	)
+
+	# Keep quoted MSI paths and PROPERTY="..." values intact when looking for package selectors.
+	$tokenMatches = [regex]::Matches($Arguments, '\G(?:\s+|(?<token>(?>[^\s"\\]+|\\[\\"]|\\(?![\\"])|"(?:[^"\\]|\\.)*")+))')
+	if ($tokenMatches.Count -eq 0 -or ($tokenMatches[-1].Index + $tokenMatches[-1].Length) -ne $Arguments.Length) {
+		throw "Arguments for '$AppName' contain an unmatched double quote."
+	}
+
+	$tokens = @(foreach ($tokenMatch in $tokenMatches) {
+		if ($tokenMatch.Groups['token'].Success) { $tokenMatch.Groups['token'].Value }
+	})
+	$selectorPattern = '^(?<option>[-/](?:i|package|a|x|uninstall|f[poedcaumsv]*|j[um]?|p|update))(?<target>"[^"]*")?$'
+	$hasExplicitTarget = $false
+	for ($index = 0; $index -lt $tokens.Count; $index++) {
+		$optionText = $tokens[$index]
+		if ($optionText.StartsWith('"')) { $optionText = $optionText.Trim('"') }
+		$selector = [regex]::Match($optionText, $selectorPattern, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+		if (-not $selector.Success) { continue }
+
+		$option = $selector.Groups['option'].Value
+		$target = $selector.Groups['target'].Value
+		if (-not $selector.Groups['target'].Success -and $index + 1 -lt $tokens.Count) {
+			$target = $tokens[$index + 1]
+		}
+		if ([string]::IsNullOrWhiteSpace($target.Trim('"')) -or $target -match '^[-/]|^[a-z_]\w*=') {
+			throw "Arguments for '$AppName' specify $option without a package or product code. Enter only installer switches to use FFU's MSI path."
+		}
+		$hasExplicitTarget = $true
+	}
+	return $hasExplicitTarget
+}
+
 function Add-Win32SilentInstallCommand {
     [CmdletBinding()]
     param (
@@ -1480,7 +1536,8 @@ function Add-Win32SilentInstallCommand {
         [string]$BasePathOverride,
         [string]$PackageIdentifier,
         [string]$DependencyFor,
-        [switch]$SkipRemoveOnFailure
+        [switch]$SkipRemoveOnFailure,
+		[string]$InstallerArguments
     )
     
     $appName = $AppFolder
@@ -1575,12 +1632,12 @@ function Add-Win32SilentInstallCommand {
         }
     }
     
-    # Resolve Silent switch (prefer block-level, fallback to first Silent in file)
-    $silentInstallSwitch = $blockSilent
-    if ([string]::IsNullOrEmpty($silentInstallSwitch)) {
-        $globalSilentMatch = [regex]::Match($yamlText, 'Silent:\s*(.+)', $regexOptions)
-        $silentInstallSwitch = $globalSilentMatch.Groups[1].Value.Trim().Trim("'").Trim('"')
-    }
+	$hasInstallerArguments = -not [string]::IsNullOrWhiteSpace($InstallerArguments)
+	$silentInstallSwitch = if ($hasInstallerArguments) { $InstallerArguments } else { $blockSilent }
+	if ([string]::IsNullOrEmpty($silentInstallSwitch)) {
+		$globalSilentMatch = [regex]::Match($yamlText, 'Silent:\s*(.+)', $regexOptions)
+		$silentInstallSwitch = $globalSilentMatch.Groups[1].Value.Trim().Trim("'").Trim('"')
+	}
     if (-not $silentInstallSwitch) {
         WriteLog "Silent install switch for $appName could not be found. Skipping the inclusion of $appName."
     
@@ -1660,7 +1717,14 @@ function Add-Win32SilentInstallCommand {
     }
     elseif ($installerExt -ieq ".msi") {
         $silentInstallCommand = "msiexec"
-        $silentInstallSwitch = "/i `"$basePath\$resolvedRelativePath`" $silentInstallSwitch"
+		if ($hasInstallerArguments -and (Test-WinGetMsiExplicitTarget -Arguments $silentInstallSwitch -AppName $appName)) {
+			if (-not [string]::IsNullOrEmpty($SubFolder)) {
+				throw "Arguments for '$appName' specify an MSI path or product code for an architecture-specific installer. Enter only switches to use each architecture's MSI."
+			}
+		}
+		else {
+			$silentInstallSwitch = "/i `"$basePath\$resolvedRelativePath`" $silentInstallSwitch"
+		}
     }
     else {
         # Default path usage if extension could not be inferred

@@ -48,7 +48,7 @@ Choices that would leave the versions incompatible are disabled with an explanat
 
 > Important
 >
-> Updating a module that is already loaded requires a fresh PowerShell process. Save your configuration, close FFU Builder, and restart FFU Builder from a new PowerShell process before searching or downloading applications. Reimporting the module in the same process does not replace native DLLs that are already loaded. FFU Builder does not restart itself or the PowerShell process automatically. 
+> Updating a module that is already loaded requires a fresh PowerShell process. Save your configuration, close FFU Builder, and restart FFU Builder from a new PowerShell process before searching or downloading applications. Reimporting the module in the same process does not replace native DLLs that are already loaded. FFU Builder does not restart itself or the PowerShell process automatically.
 
 When both components need updating and no usable module is installed, **Update both** first installs the module needed to repair or install the CLI. If an older module was already loaded, FFU Builder will ask you to restart before completing the CLI update.
 
@@ -95,6 +95,14 @@ You can provide a comma separated list of additional exit codes if your applicat
 ## Ignore Exit Codes
 
 If you know your application exits with some random exit code or simply don't care to populate a list of approved exit codes, check the box to ignore exit codes and FFU Builder will ignore the exit code and continue on.
+
+## Argument Override
+
+Use **Argument Override** to replace the default installer switches for an EXE or MSI from the `winget` source. The column isn't editable for `msstore` apps, and argument overrides don't apply to MSIX or AppX provisioning. Leave the field blank to use the manifest defaults. If you enter an override, include any switches the installer needs to run silently.
+
+For example, enter `/qn /norestart ADDLOCAL=Server` for an MSI that supports these switches. FFU supplies `/i` and the quoted path to the downloaded MSI for each selected architecture. If an existing `Arguments` value specifies an MSI path explicitly, it will be retained. 
+
+Click **Save AppList.json** or **Download Selected** to save the override as `Arguments` in `AppList.json`. Existing hand-edited `CommandLine` overrides still use the supplied arguments as-is. Don't put passwords or other secrets in this field: FFU logs the installer command and arguments.
 
 ## Download Status
 
