@@ -108,6 +108,8 @@ Click **Save AppList.json** or **Download Selected** to save the override as `Ar
 
 FFU Builder allows you to download applications prior to deployment. When clicking the Download Selected button, the Download Status column tracks the status of the download and outputs success, or in the case of an error, the reason why the download may have failed.
 
+A successful download confirms that the files are available. FFU Builder generates install commands during the build. For ZIP packages, it uses the EXE or MSI path declared in the WinGet manifest. If it can't use that path, it logs why and skips the app. To provide the installer and command yourself, use [Bring Your Own Applications](/FFU/byoapps.html).
+
 ## Save AppList.json
 
 FFU Builder leverages a number of json files to tell the `BuildFFUVM.ps1` script what to do during deployment time. `AppList.json` controls the Winget application download and installation.
