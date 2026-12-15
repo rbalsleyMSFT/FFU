@@ -540,7 +540,7 @@ param(
     [object]$VMTimeoutMinutes = 180
 )
 $ProgressPreference = 'SilentlyContinue'
-$version = '2609.1'
+$version = '2612.1'
 
 # Remove any existing modules to avoid conflicts
 if (Get-Module -Name 'FFU.Common.Core' -ErrorAction SilentlyContinue) {

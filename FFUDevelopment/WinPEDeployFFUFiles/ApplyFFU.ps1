@@ -2082,7 +2082,7 @@ $LogFileName = 'ScriptLog.txt'
 $USBDrive = Get-USBDrive
 New-item -Path $USBDrive -Name $LogFileName -ItemType "file" -Force | Out-Null
 $LogFile = $USBDrive + $LogFilename
-$version = '2609.1'
+$version = '2612.1'
 WriteLog 'Begin Logging'
 WriteLog "Script version: $version"
 
