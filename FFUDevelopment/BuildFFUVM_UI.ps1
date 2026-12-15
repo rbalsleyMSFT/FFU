@@ -75,7 +75,8 @@ if (Get-Module -Name 'FFUUI.Core' -ErrorAction SilentlyContinue) {
     Remove-Module -Name 'FFUUI.Core' -Force
 }
 # Import Modules
-Import-Module "$PSScriptRoot\FFU.Common" -Force
+Import-Module "$PSScriptRoot\FFU.Common" -Force -ErrorAction Stop
+& (Get-Command -Name 'FFU.Common\Assert-FFUUnpackagedPowerShell' -ErrorAction Stop)
 Import-Module "$PSScriptRoot\FFUUI.Core" -Force
 
 # Set the log path 

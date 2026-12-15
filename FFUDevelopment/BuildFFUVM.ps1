@@ -553,7 +553,8 @@ if (Get-Module -Name 'FFU.Common.Drivers' -ErrorAction SilentlyContinue) {
     Remove-Module -Name 'FFU.Common.Drivers' -Force
 }
 # Import the required modules
-Import-Module "$PSScriptRoot\FFU.Common" -Force
+Import-Module "$PSScriptRoot\FFU.Common" -Force -ErrorAction Stop
+& (Get-Command -Name 'FFU.Common\Assert-FFUUnpackagedPowerShell' -ErrorAction Stop)
 
 # Set the module's verbose preference to match the script's - allows logging verbose output to console.
 $moduleInfo = Get-Module -Name 'FFU.Common'

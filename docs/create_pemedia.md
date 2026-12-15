@@ -19,9 +19,9 @@ If your staging location does not already have a deployment ISO, run `Create-PEM
 
 ## Prerequisites
 
-- Run from an elevated PowerShell session.
+- Run from an elevated, unpackaged PowerShell session. If you use PowerShell 7, use the [PowerShell 7.6 LTS MSI](/FFU/prerequisites.html#install-powershell-7). DISM does not work in the Microsoft Store or WinGet MSIX package.
 - Windows ADK + WinPE add-on must be installed (default path: `C:\Program Files (x86)\Windows Kits\10\`).
-- Script should be run from the `FFUDevelopment` folder (or provide explicit paths via parameters).
+- Run the script from the extracted `FFUDevelopment` folder. If you run it from another location, point `-FFUDevelopmentPath` to that folder so the script can find the shared module and WinPE deployment files.
 
 ## Quick start (deploy ISO)
 

@@ -7,6 +7,13 @@ param (
     [string]$LogFile = "$PSScriptRoot\Create-PEMedia.log"
 )
 
+$commonCorePath = Join-Path $PSScriptRoot 'FFU.Common\FFU.Common.Core.psm1'
+if (-not (Test-Path -LiteralPath $commonCorePath -PathType Leaf)) {
+	$commonCorePath = Join-Path $FFUDevelopmentPath 'FFU.Common\FFU.Common.Core.psm1'
+}
+$commonCoreModule = Import-Module $commonCorePath -Function Assert-FFUUnpackagedPowerShell -Scope Local -PassThru -ErrorAction Stop
+& (Get-Command -Name "$($commonCoreModule.Name)\Assert-FFUUnpackagedPowerShell" -ErrorAction Stop)
+
 function WriteLog($LogText) { 
     Add-Content -path $LogFile -value "$((Get-Date).ToString()) $LogText" -Force -ErrorAction SilentlyContinue
     Write-Verbose $LogText

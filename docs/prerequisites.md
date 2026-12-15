@@ -26,24 +26,17 @@ Follow the guide linked below to install Hyper-V on Windows client or Server
 
 ## Install PowerShell 7
 
-PowerShell 7.6+ is required as of releases 2507+ onward.
+Use **PowerShell 7.6 LTS installed with the MSI** for FFU Builder. For a new installation, use WinGet with the `wix` installer type:
 
-[Installing PowerShell on Windows - PowerShell \| Microsoft Learn
-](https://learn.microsoft.com/en-us/powershell/scripting/install/installing-powershell-on-windows)
+```powershell
+winget install --id Microsoft.PowerShell --source winget --installer-type wix
+```
 
-Recommended to use winget to install
+The `wix` filter skips releases that don't have an MSI, including [PowerShell 7.7](https://learn.microsoft.com/en-us/powershell/scripting/install/install-powershell-on-windows?view=powershell-7.7#install-powershell-using-winget).
 
-`winget install --id Microsoft.PowerShell --source winget --installer-type wix`
+If PowerShell 7.7 MSIX is already installed, WinGet can report **No available upgrade found**, even when you specify a 7.6 version. Both installers use the same WinGet package ID, so WinGet checks for an upgrade instead of installing the MSI alongside MSIX. If that happens or WinGet is unavailable, download and run the Windows MSI for your architecture (`win-x64.msi` or `win-arm64.msi`) from the latest 7.6.x release on the [PowerShell releases page](https://github.com/PowerShell/PowerShell/releases).
 
-{: .note-title}
-
-> Note
->
-> As of PowerShell 7.6, the default winget installer uses the MSIX version, which is the store version of PowerShell 7.6. Adding `--installer-type wix` will install the MSI version.
-
-If you can't use winget, [download the MSI](https://learn.microsoft.com/en-us/powershell/scripting/install/installing-powershell-on-windows#installing-the-msi-package)
-
-**Do not** use the Windows Store version as it has some [known limitations](https://learn.microsoft.com/en-us/powershell/scripting/install/installing-powershell-on-windows?view=powershell-7.5#known-limitations)
+**Do not use the MSIX package** from the Microsoft Store or WinGet. MSIX registry virtualization prevents DISM from working in that PowerShell session. You can keep the MSIX version for other work and use the 7.6 LTS MSI side by side for FFU Builder.
 
 ## Create Hyper-V Switch
 
@@ -63,7 +56,13 @@ Replace `C:\FFUDevelopment` with the path you extracted the files to.
 
 ## Running BuildFFUVM_UI.ps1
 
-Either run Terminal as Admin, making sure to select PowerShell, not Windows PowerShell, or PowerShell 7.6+ as Admin and run `C:\FFUDevelopment\BuildFFUVM_UI.ps1`
+Open Windows PowerShell as administrator and start the PowerShell 7.6 LTS MSI executable by full path. For the default per-machine install and FFU extraction paths, run:
+
+```powershell
+& "$env:ProgramFiles\PowerShell\7\pwsh.exe" -File 'C:\FFUDevelopment\BuildFFUVM_UI.ps1'
+```
+
+Adjust the paths if you installed PowerShell or extracted FFU to a different folder. If both MSI and MSIX are installed, use the full executable path rather than `pwsh`, which might launch the MSIX version.
 
 If all went well, you should see the FFU Builder UI
 

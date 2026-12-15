@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Provides core, shared functions for logging, process execution, and resilient file transfers used across the FFU project.
+    Provides shared functions for host validation, logging, process execution, and resilient file transfers.
 .DESCRIPTION
     This module is a central component of the FFU project, offering a set of robust, reusable functions. 
     It includes a centralized logging mechanism (WriteLog), a wrapper for running external processes with error handling (Invoke-Process), 
@@ -15,6 +15,33 @@ $script:commonCoreLogMutex = New-Object System.Threading.Mutex($false, $script:c
 $script:BitsTransferPriority = 'Normal'
 if (-not [string]::IsNullOrWhiteSpace($env:FFU_BITS_PRIORITY)) {
     $script:BitsTransferPriority = $env:FFU_BITS_PRIORITY
+}
+
+function Assert-FFUUnpackagedPowerShell {
+	[CmdletBinding()]
+	param()
+
+	if (-not ('FFU.WindowsPackageIdentity' -as [type])) {
+		Add-Type -Namespace FFU -Name WindowsPackageIdentity -MemberDefinition @'
+		[DllImport("kernel32.dll", ExactSpelling = true)]
+		public static extern int GetCurrentPackageFullName(ref uint packageFullNameLength, IntPtr packageFullName);
+'@ -ErrorAction Stop
+	}
+
+	# A zero-length buffer distinguishes no package from a package name that needs space.
+	[uint32]$packageFullNameLength = 0
+	$packageStatus = [FFU.WindowsPackageIdentity]::GetCurrentPackageFullName([ref]$packageFullNameLength, [IntPtr]::Zero)
+	$appModelErrorNoPackage = 15700
+	$errorInsufficientBuffer = 122
+
+	if ($packageStatus -eq $appModelErrorNoPackage) {
+		return
+	}
+	if ($packageStatus -ne $errorInsufficientBuffer) {
+		throw "FFU could not determine whether the current PowerShell process has package identity. GetCurrentPackageFullName returned error $packageStatus."
+	}
+
+	throw 'The MSIX version of PowerShell is not supported due to issues with DISM. Please run the MSI or Zip version of PowerShell 7+ as an administrator.'
 }
 
 # Function to set the log file path for this module
