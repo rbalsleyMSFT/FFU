@@ -379,6 +379,7 @@ function Initialize-UIControls {
     $State.Controls.btnBrowseFFUCaptureLocation = $window.FindName('btnBrowseFFUCaptureLocation')
     $State.Controls.btnBrowseOfficePath = $window.FindName('btnBrowseOfficePath')
     $State.Controls.btnBrowseDriversFolder = $window.FindName('btnBrowseDriversFolder')
+	$State.Controls.btnBrowseDriversTempPath = $window.FindName('btnBrowseDriversTempPath')
     $State.Controls.btnBrowsePEDriversFolder = $window.FindName('btnBrowsePEDriversFolder')
     $State.Controls.txtAppName = $window.FindName('txtAppName')
     $State.Controls.txtAppCommandLine = $window.FindName('txtAppCommandLine')
@@ -455,7 +456,7 @@ function Initialize-UIControls {
     $State.Controls.cmbWindowsPartitionDriveLetter = $window.FindName('cmbWindowsPartitionDriveLetter')
     $State.Controls.cmbRecoveryPartitionDriveLetter = $window.FindName('cmbRecoveryPartitionDriveLetter')
     $State.Controls.txtOSPartitionSizeGB = $window.FindName('txtOSPartitionSizeGB')
-    $State.Controls.txtRecoveryPartitionSizeGB = $window.FindName('txtRecoveryPartitionSizeGB')
+	$State.Controls.txtRecoveryPartitionSizeMiB = $window.FindName('txtRecoveryPartitionSizeMiB')
     $State.Controls.ellipseDiskLayoutCapacityStatus = $window.FindName('ellipseDiskLayoutCapacityStatus')
     $State.Controls.txtDiskLayoutCapacityStatusValue = $window.FindName('txtDiskLayoutCapacityStatusValue')
     $State.Controls.txtDataPartitionName = $window.FindName('txtDataPartitionName')
@@ -474,14 +475,18 @@ function Initialize-UIControls {
     $State.Controls.btnMoveDataPartitionBottom = $window.FindName('btnMoveDataPartitionBottom')
     $State.Controls.lstDataPartitions = $window.FindName('lstDataPartitions')
     $State.Controls.cmbLogicalSectorSize = $window.FindName('cmbLogicalSectorSize')
+    $State.Controls.txtVMTimeoutMinutes = $window.FindName('txtVMTimeoutMinutes')
     $State.Controls.txtProductKey = $window.FindName('txtProductKey')
     $State.Controls.txtOfficePath = $window.FindName('txtOfficePath')
     $State.Controls.txtOfficeConfigXMLFilePath = $window.FindName('txtOfficeConfigXMLFilePath')
     $State.Controls.btnBrowseOfficeConfigXMLFile = $window.FindName('btnBrowseOfficeConfigXMLFile')
     $State.Controls.txtDriversFolder = $window.FindName('txtDriversFolder')
+	$State.Controls.txtDriversTempPath = $window.FindName('txtDriversTempPath')
     $State.Controls.txtPEDriversFolder = $window.FindName('txtPEDriversFolder')
     $State.Controls.chkCopyPEDrivers = $window.FindName('chkCopyPEDrivers')
     $State.Controls.chkUseDriversAsPEDrivers = $window.FindName('chkUseDriversAsPEDrivers')
+	$State.Controls.chkAddPEDriversToWinRE = $window.FindName('chkAddPEDriversToWinRE')
+	$State.Controls.chkCacheWinREInVHDX = $window.FindName('chkCacheWinREInVHDX')
     $State.Controls.chkUpdateLatestCU = $window.FindName('chkUpdateLatestCU')
     $State.Controls.chkUpdateLatestNet = $window.FindName('chkUpdateLatestNet')
     $State.Controls.chkUpdateLatestDefender = $window.FindName('chkUpdateLatestDefender')
@@ -669,6 +674,7 @@ function Initialize-UIDefaults {
     $State.Controls.txtOSPartitionSizeGB.Clear()
     $State.Data.createRecoveryPartition = $true
     $State.Controls.cmbLogicalSectorSize.SelectedItem = ($State.Controls.cmbLogicalSectorSize.Items | Where-Object { $_.Content -eq $State.Defaults.generalDefaults.LogicalSectorSize.ToString() })
+    $State.Controls.txtVMTimeoutMinutes.Text = [string]$State.Defaults.generalDefaults.VMTimeoutMinutes
    
     # Populate Windows Release, Version, and SKU comboboxes
     # Initialize Windows settings combos based on media source mode
@@ -714,6 +720,7 @@ function Initialize-UIDefaults {
 
     # Drivers tab defaults from General Defaults
     $State.Controls.txtDriversFolder.Text = $State.Defaults.generalDefaults.DriversFolder
+	$State.Controls.txtDriversTempPath.Text = $State.Defaults.generalDefaults.DriversTempPath
     $State.Controls.txtPEDriversFolder.Text = $State.Defaults.generalDefaults.PEDriversFolder
     $State.Controls.txtDriversJsonPath.Text = $State.Defaults.generalDefaults.DriversJsonPath
     $State.Controls.chkDownloadDrivers.IsChecked = $State.Defaults.generalDefaults.DownloadDrivers
@@ -721,6 +728,8 @@ function Initialize-UIDefaults {
     $State.Controls.chkCopyDrivers.IsChecked = $State.Defaults.generalDefaults.CopyDrivers
     $State.Controls.chkCopyPEDrivers.IsChecked = $State.Defaults.generalDefaults.CopyPEDrivers
     $State.Controls.chkUseDriversAsPEDrivers.IsChecked = $State.Defaults.generalDefaults.UseDriversAsPEDrivers
+	$State.Controls.chkAddPEDriversToWinRE.IsChecked = $State.Defaults.generalDefaults.AddPEDriversToWinRE
+	$State.Controls.chkCacheWinREInVHDX.IsChecked = $State.Defaults.generalDefaults.CacheWinREInVHDX
     $State.Controls.chkCompressDriversToWIM.IsChecked = $State.Defaults.generalDefaults.CompressDownloadedDriversToWim
 
     # Drivers tab UI logic
@@ -822,6 +831,27 @@ function Initialize-DynamicUIElements {
     # Add other sortable columns with left-aligned headers
     Add-SortableColumn -gridView $driverModelsGridView -header "Make" -binding "Make" -width 100 -headerHorizontalAlignment Left
     Add-SortableColumn -gridView $driverModelsGridView -header "Model" -binding "Model" -width 200 -headerHorizontalAlignment Left
+	$ignoreDriverColumn = [System.Windows.Controls.GridViewColumn]::new()
+	$ignoreDriverHeader = [System.Windows.Controls.GridViewColumnHeader]::new()
+	$ignoreDriverHeader.Content = 'Ignore Errors'
+	$ignoreDriverHeader.Tag = 'IgnoreDriverDownloadErrors'
+	$ignoreDriverHeader.HorizontalContentAlignment = [System.Windows.HorizontalAlignment]::Left
+	$ignoreDriverToolTip = 'Continue with verified drivers if individual packages fail. Missing drivers can affect boot, networking, or input. At least one usable package must remain.'
+	$ignoreDriverHeader.ToolTip = $ignoreDriverToolTip
+	$ignoreDriverColumn.Header = $ignoreDriverHeader
+	$ignoreDriverColumn.Width = 240
+	$ignoreDriverTemplate = [System.Windows.DataTemplate]::new()
+	$ignoreDriverCheckFactory = [System.Windows.FrameworkElementFactory]::new([System.Windows.Controls.CheckBox])
+	$ignoreDriverCheckFactory.SetValue([System.Windows.FrameworkElement]::HorizontalAlignmentProperty, [System.Windows.HorizontalAlignment]::Center)
+	$ignoreDriverCheckFactory.SetValue([System.Windows.FrameworkElement]::VerticalAlignmentProperty, [System.Windows.VerticalAlignment]::Center)
+	$ignoreDriverCheckFactory.SetValue([System.Windows.FrameworkElement]::ToolTipProperty, $ignoreDriverToolTip)
+	$ignoreDriverBinding = [System.Windows.Data.Binding]::new('IgnoreDriverDownloadErrors')
+	$ignoreDriverBinding.Mode = [System.Windows.Data.BindingMode]::TwoWay
+	$ignoreDriverBinding.UpdateSourceTrigger = [System.Windows.Data.UpdateSourceTrigger]::PropertyChanged
+	$ignoreDriverCheckFactory.SetBinding([System.Windows.Controls.Primitives.ToggleButton]::IsCheckedProperty, $ignoreDriverBinding)
+	$ignoreDriverTemplate.VisualTree = $ignoreDriverCheckFactory
+	$ignoreDriverColumn.CellTemplate = $ignoreDriverTemplate
+	$driverModelsGridView.Columns.Add($ignoreDriverColumn)
     Add-SortableColumn -gridView $driverModelsGridView -header "Status" -binding "DownloadStatus" -width 150 -headerHorizontalAlignment Left
     $State.Controls.lstDriverModels.AddHandler(
         [System.Windows.Controls.GridViewColumnHeader]::ClickEvent,
@@ -840,7 +870,7 @@ function Initialize-DynamicUIElements {
     )
 
     # Keep driver model columns sized to the current visible content.
-    Enable-ListViewColumnAutoResize -ListView $State.Controls.lstDriverModels -FixedColumnIndexes @(0)
+    Enable-ListViewColumnAutoResize -ListView $State.Controls.lstDriverModels -FixedColumnIndexes @(0, 3)
 
     # Winget Search ListView setup
     $wingetGridView = New-Object System.Windows.Controls.GridView
@@ -984,6 +1014,32 @@ function Initialize-DynamicUIElements {
     $wingetGridView.Columns.Add($ignoreColumn)
     # --- END: Add Ignore Non-Zero Exit Codes Column ---
 
+	$argumentColumn = [System.Windows.Controls.GridViewColumn]::new()
+	$argumentColumn.Header = [System.Windows.Controls.GridViewColumnHeader]@{
+		Content                    = 'Argument Override'
+		Tag                        = 'Arguments'
+		HorizontalContentAlignment = [System.Windows.HorizontalAlignment]::Left
+		Padding                    = [System.Windows.Thickness]::new(5, 2, 5, 2)
+	}
+	$argumentColumn.Width = 240
+
+	$argumentTextBoxFactory = [System.Windows.FrameworkElementFactory]::new([System.Windows.Controls.TextBox])
+	$argumentBinding = [System.Windows.Data.Binding]@{
+		Path                = [System.Windows.PropertyPath]::new('Arguments')
+		Mode                = [System.Windows.Data.BindingMode]::TwoWay
+		UpdateSourceTrigger = [System.Windows.Data.UpdateSourceTrigger]::PropertyChanged
+	}
+	$argumentTextBoxFactory.SetBinding([System.Windows.Controls.TextBox]::TextProperty, $argumentBinding)
+	$argumentTextBoxFactory.SetBinding([System.Windows.UIElement]::IsEnabledProperty, [System.Windows.Data.Binding]::new('CanEditArguments'))
+	$argumentTextBoxFactory.SetValue([System.Windows.Automation.AutomationProperties]::NameProperty, 'Argument Override')
+	$argumentTextBoxFactory.SetValue([System.Windows.FrameworkElement]::ToolTipProperty, 'Enter installer switches for a Winget EXE or MSI. Leave blank for defaults. FFU supplies the MSI path.')
+
+	$argumentCellTemplate = [System.Windows.DataTemplate]::new()
+	$argumentCellTemplate.VisualTree = $argumentTextBoxFactory
+	$argumentColumn.CellTemplate = $argumentCellTemplate
+	$argumentColumnIndex = $wingetGridView.Columns.Count
+	$wingetGridView.Columns.Add($argumentColumn)
+
     Add-SortableColumn -gridView $wingetGridView -header "Download Status" -binding "DownloadStatus" -width 150 -headerHorizontalAlignment Left
     $State.Controls.lstWingetResults.AddHandler(
         [System.Windows.Controls.GridViewColumnHeader]::ClickEvent,
@@ -1002,7 +1058,7 @@ function Initialize-DynamicUIElements {
     )
 
     # Keep Winget result columns sized to the current visible content.
-    Enable-ListViewColumnAutoResize -ListView $State.Controls.lstWingetResults -FixedColumnIndexes @(0)
+	Enable-ListViewColumnAutoResize -ListView $State.Controls.lstWingetResults -FixedColumnIndexes @(0, $argumentColumnIndex)
 
     # BYO Applications ListView setup
     $byoAppsGridView = New-Object System.Windows.Controls.GridView
@@ -1057,19 +1113,7 @@ function Initialize-DynamicUIElements {
     $driveLetterColumn.CellTemplate = $driveLetterTemplate
     $diskLayoutGridView.Columns.Add($driveLetterColumn)
 
-    $sizeColumn = New-Object System.Windows.Controls.GridViewColumn
-    $sizeColumn.Header = "Size (GB)"
-    $sizeColumn.Width = 120
-    $sizeTemplate = New-Object System.Windows.DataTemplate
-    $sizeFactory = New-Object System.Windows.FrameworkElementFactory([System.Windows.Controls.TextBox])
-    $sizeBinding = New-Object System.Windows.Data.Binding("SizeGB")
-    $sizeBinding.Mode = [System.Windows.Data.BindingMode]::TwoWay
-    $sizeBinding.UpdateSourceTrigger = [System.Windows.Data.UpdateSourceTrigger]::PropertyChanged
-    $sizeFactory.SetBinding([System.Windows.Controls.TextBox]::TextProperty, $sizeBinding)
-    $sizeFactory.SetBinding([System.Windows.Controls.Control]::IsEnabledProperty, (New-Object System.Windows.Data.Binding("CanEditSize")))
-    $sizeTemplate.VisualTree = $sizeFactory
-    $sizeColumn.CellTemplate = $sizeTemplate
-    $diskLayoutGridView.Columns.Add($sizeColumn)
+	$diskLayoutGridView.Columns.Add((New-DiskLayoutSizeColumn))
 
     $fillRemainingColumn = New-Object System.Windows.Controls.GridViewColumn
     $fillRemainingColumn.Header = "Fill Remaining"
@@ -1303,5 +1347,34 @@ function Initialize-DynamicUIElements {
     }
 }
 
+
+function New-DiskLayoutSizeColumn {
+	$sizeColumn = [System.Windows.Controls.GridViewColumn]::new()
+	$sizeColumn.Header = 'Size'
+	$sizeColumn.Width = 140
+	$sizeTemplate = [System.Windows.DataTemplate]::new()
+	$sizePanel = [System.Windows.FrameworkElementFactory]::new([System.Windows.Controls.DockPanel])
+
+	$sizeUnitFactory = [System.Windows.FrameworkElementFactory]::new([System.Windows.Controls.TextBlock])
+	$sizeUnitFactory.SetValue([System.Windows.Controls.DockPanel]::DockProperty, [System.Windows.Controls.Dock]::Right)
+	$sizeUnitFactory.SetValue([System.Windows.FrameworkElement]::MarginProperty, [System.Windows.Thickness]::new(8, 0, 0, 0))
+	$sizeUnitFactory.SetValue([System.Windows.FrameworkElement]::VerticalAlignmentProperty, [System.Windows.VerticalAlignment]::Center)
+	$sizeUnitFactory.SetBinding([System.Windows.Controls.TextBlock]::TextProperty, [System.Windows.Data.Binding]::new('SizeUnit'))
+	$sizePanel.AppendChild($sizeUnitFactory)
+
+	$sizeFactory = [System.Windows.FrameworkElementFactory]::new([System.Windows.Controls.TextBox])
+	$sizeBinding = [System.Windows.Data.Binding]::new('SizeText')
+	$sizeBinding.Mode = [System.Windows.Data.BindingMode]::TwoWay
+	$sizeBinding.UpdateSourceTrigger = [System.Windows.Data.UpdateSourceTrigger]::PropertyChanged
+	$sizeBinding.NotifyOnSourceUpdated = $true
+	$sizeFactory.SetBinding([System.Windows.Controls.TextBox]::TextProperty, $sizeBinding)
+	$sizeFactory.SetBinding([System.Windows.Controls.Control]::IsEnabledProperty, [System.Windows.Data.Binding]::new('CanEditSize'))
+	$sizeFactory.SetBinding([System.Windows.Automation.AutomationProperties]::NameProperty, [System.Windows.Data.Binding]::new('SizeEditorLabel'))
+	$sizePanel.AppendChild($sizeFactory)
+
+	$sizeTemplate.VisualTree = $sizePanel
+	$sizeColumn.CellTemplate = $sizeTemplate
+	return $sizeColumn
+}
 
 Export-ModuleMember -Function *

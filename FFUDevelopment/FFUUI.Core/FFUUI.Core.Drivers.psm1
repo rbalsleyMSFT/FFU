@@ -76,9 +76,10 @@ function Get-DriverDisplayName {
     )
 
     $makeName = $DriverItem.Make
+	$ignoreErrors = Get-DriverIgnoreDownloadErrors -DriverItem $DriverItem
     switch ($makeName) {
         'Microsoft' {
-            $modelObject = @{ Name = $DriverItem.Model }
+            $modelObject = @{ Name = $DriverItem.Model; IgnoreDriverDownloadErrors = $ignoreErrors }
             if ($DriverItem.PSObject.Properties['Link'] -and -not [string]::IsNullOrWhiteSpace($DriverItem.Link)) {
                 $modelObject.Link = $DriverItem.Link
             }
@@ -90,7 +91,7 @@ function Get-DriverDisplayName {
             if ([string]::IsNullOrWhiteSpace($baseName)) {
                 $baseName = $DriverItem.Model
             }
-            $modelObject = @{ Name = $baseName }
+            $modelObject = @{ Name = $baseName; IgnoreDriverDownloadErrors = $ignoreErrors }
             if (-not [string]::IsNullOrWhiteSpace($systemId)) {
                 $modelObject.SystemId = $systemId
             }
@@ -105,7 +106,7 @@ function Get-DriverDisplayName {
                 $baseName = $DriverItem.Model
             }
             $systemId = if ($DriverItem.PSObject.Properties['SystemId']) { $DriverItem.SystemId } else { $null }
-            $modelObject = @{ Name = $baseName.Trim() }
+            $modelObject = @{ Name = $baseName.Trim(); IgnoreDriverDownloadErrors = $ignoreErrors }
             if (-not [string]::IsNullOrWhiteSpace($systemId)) {
                 $modelObject.SystemId = $systemId
             }
@@ -121,6 +122,7 @@ function Get-DriverDisplayName {
             return @{
                 Name        = $baseName
                 MachineType = $machineType
+				IgnoreDriverDownloadErrors = $ignoreErrors
             }
         }
                 default {
@@ -211,38 +213,44 @@ function Get-DriverDisplayName {
         throw "Windows Release not selected for $SelectedMake."
     }
 
-    switch ($SelectedMake) {
-        'Microsoft' {
-            $rawModels = Get-MicrosoftDriversModelList -Headers $Headers -UserAgent $UserAgent -DriversFolder $localDriversFolder
-        }
-        'Dell' {
-            $rawModels = Get-DellDriversModelList -WindowsRelease $localDriverWindowsRelease -DriversFolder $localDriversFolder -Make $SelectedMake
-        }
-        'HP' {
-            $rawModels = Get-HPDriversModelList -DriversFolder $localDriversFolder -Make $SelectedMake
-        }
-        'Lenovo' {
-            $modelSearchTerm = Show-FFUDialog -Owner $State.Window -Message "Enter Lenovo Model Name or Machine Type (e.g., T480 or 20L5):" -Title "Lenovo Model Search" -InputText
-            if ([string]::IsNullOrWhiteSpace($modelSearchTerm)) {
-                # User cancelled or entered nothing
-                return @()
-            }
-            $State.Controls.txtStatus.Text = "Searching Lenovo models for '$modelSearchTerm'..."
-            $rawModels = Get-LenovoDriversModelList -ModelSearchTerm $modelSearchTerm -Headers $Headers -UserAgent $UserAgent
-        }
-        default {
-            Show-FFUDialog -Owner $State.Window -Message "Selected Make '$SelectedMake' is not supported for automatic model retrieval." -Title "Unsupported Make" -Icon Warning | Out-Null
-            return @()
-        }
-    }
+	$driverOperationContext = $null
+	try {
+		if ($SelectedMake -in @('Dell', 'HP')) {
+			$driverOperationContext = New-DriverOperationContext -FFUDevelopmentPath $State.FFUDevelopmentPath -DriversFolder $localDriversFolder -DriversTempPath $State.Controls.txtDriversTempPath.Text
+		}
+		switch ($SelectedMake) {
+			'Microsoft' {
+				$rawModels = Get-MicrosoftDriversModelList -Headers $Headers -UserAgent $UserAgent -DriversFolder $localDriversFolder
+			}
+			'Dell' {
+				$rawModels = Get-DellDriversModelList -WindowsRelease $localDriverWindowsRelease -DriversFolder $localDriversFolder -Make $SelectedMake -DriverOperationContext $driverOperationContext
+			}
+			'HP' {
+				$rawModels = Get-HPDriversModelList -DriversFolder $localDriversFolder -Make $SelectedMake -DriverOperationContext $driverOperationContext
+			}
+			'Lenovo' {
+				$modelSearchTerm = Show-FFUDialog -Owner $State.Window -Message "Enter Lenovo Model Name or Machine Type (e.g., T480 or 20L5):" -Title "Lenovo Model Search" -InputText
+				if ([string]::IsNullOrWhiteSpace($modelSearchTerm)) {
+					return @()
+				}
+				$State.Controls.txtStatus.Text = "Searching Lenovo models for '$modelSearchTerm'..."
+				$rawModels = Get-LenovoDriversModelList -ModelSearchTerm $modelSearchTerm -Headers $Headers -UserAgent $UserAgent
+			}
+			default {
+				Show-FFUDialog -Owner $State.Window -Message "Selected Make '$SelectedMake' is not supported for automatic model retrieval." -Title "Unsupported Make" -Icon Warning | Out-Null
+				return @()
+			}
+		}
+	}
+	finally {
+		if ($null -ne $driverOperationContext) {
+			try { Remove-DriverDownloadOperation -Context $driverOperationContext }
+			catch { WriteLog "Driver model catalog cleanup failed; workspace retained: $($_.Exception.Message)" }
+		}
+	}
 
     if ($null -ne $rawModels) {
         foreach ($rawModel in $rawModels) {
-            # Filter out Chromebooks for Lenovo before standardization
-            if ($SelectedMake -eq 'Lenovo' -and $rawModel.Model -match 'Chromebook') {
-                WriteLog "Get-ModelsForMake: Skipping Chromebook model: $($rawModel.Model)"
-                continue
-            }
             $standardizedModels.Add((ConvertTo-StandardizedDriverModel -RawDriverObject $rawModel -Make $SelectedMake -State $State))
         }
     }
@@ -305,6 +313,7 @@ function ConvertTo-StandardizedDriverModel {
 
     $output = [PSCustomObject]@{
         IsSelected     = $false
+		IgnoreDriverDownloadErrors = $false
         Make           = $Make
         Model          = $modelDisplay
         Link           = $link
@@ -498,6 +507,7 @@ function Import-DriversJson {
                     }
         
                     $normalizedName = $importedModelNameFromObject
+					$ignoreDriverDownloadErrors = Get-DriverIgnoreDownloadErrors -DriverItem $importedModelObject
                     $skipModel = $false
                     switch ($makeName) {
                         'Lenovo' {
@@ -586,6 +596,7 @@ function Import-DriversJson {
 
                     if ($null -ne $existingModel) {
                         $existingModel.IsSelected = $true
+						$existingModel | Add-Member -NotePropertyName IgnoreDriverDownloadErrors -NotePropertyValue $ignoreDriverDownloadErrors -Force
                         $existingModel.DownloadStatus = "Imported"
                         $existingModel.Model = $importedModelNameFromObject
                     
@@ -668,6 +679,7 @@ function Import-DriversJson {
 
                         $newDriverModel = [PSCustomObject]@{
                             IsSelected     = $true
+							IgnoreDriverDownloadErrors = $ignoreDriverDownloadErrors
                             Make           = $makeName
                             Model          = $importedModelNameFromObject
                             Link           = $importedLink
@@ -870,15 +882,8 @@ function Invoke-DownloadSelectedDrivers {
         $State.Controls.txtStatus.Text = "Driver download cancelled."
         return
     }
-    if (($selectedDrivers | Where-Object { $_.Make -eq 'HP' }) -and $null -ne $State.Controls.cmbWindowsVersion -and $null -eq $State.Controls.cmbWindowsVersion.SelectedItem) {
-        Show-FFUDialog -Owner $State.Window -Message "HP drivers are selected. Please select a Windows Version." -Title "Missing Information" -Icon Warning | Out-Null
-        $Button.IsEnabled = $true
-        $State.Controls.pbOverallProgress.Visibility = 'Collapsed'
-        $State.Controls.txtStatus.Text = "Driver download cancelled."
-        return
-    }
-
     $localDriversFolder = $State.Controls.txtDriversFolder.Text
+	$localDriversTempPath = $State.Controls.txtDriversTempPath.Text
     $localWindowsRelease = $State.Controls.cmbWindowsRelease.SelectedItem.Value
     $localWindowsReleaseDisplay = $State.Controls.cmbWindowsRelease.SelectedItem.Display
     $localWindowsSku = if ($null -ne $State.Controls.cmbWindowsSKU.SelectedItem) { [string]$State.Controls.cmbWindowsSKU.SelectedItem } else { $null }
@@ -897,6 +902,11 @@ function Invoke-DownloadSelectedDrivers {
 
     $State.Controls.txtStatus.Text = "Processing all selected drivers..."
     WriteLog "Processing all selected drivers: $($selectedDrivers.Model -join ', ')"
+
+	$driverOperationContext = $null
+	try {
+		$driverOperationContext = New-DriverOperationContext -FFUDevelopmentPath $State.FFUDevelopmentPath -DriversFolder $localDriversFolder -DriversTempPath $localDriversTempPath
+		$State.Data.driverOperationContext = $driverOperationContext
 
     # Pre-process Dell Catalog if needed, so it's not done in parallel
     if ($selectedDrivers | Where-Object { $_.Make -eq 'Dell' }) {
@@ -927,9 +937,7 @@ function Invoke-DownloadSelectedDrivers {
                 if (Test-Path -Path $dellCabFile) { Remove-Item -Path $dellCabFile -Force -ErrorAction SilentlyContinue }
                 if (Test-Path -Path $dellCatalogXML) { Remove-Item -Path $dellCatalogXML -Force -ErrorAction SilentlyContinue }
 
-                Start-BitsTransferWithRetry -Source $catalogUrl -Destination $dellCabFile
-                Invoke-Process -FilePath "Expand.exe" -ArgumentList """$dellCabFile"" ""$dellCatalogXML""" | Out-Null
-                Remove-Item -Path $dellCabFile -Force -ErrorAction SilentlyContinue
+				Expand-DriverCatalog -Source $catalogUrl -CabPath $dellCabFile -XmlPath $dellCatalogXML -DriverOperationContext $driverOperationContext -ForceDownload
                 WriteLog "Dell Catalog prepared successfully."
             }
         }
@@ -955,6 +963,7 @@ function Invoke-DownloadSelectedDrivers {
         PreserveSourceOnCompress = $preserveSource
     }
 
+		$taskArguments['DriverOperationContext'] = $driverOperationContext
     $parallelResults = Invoke-ParallelProcessing -ItemsToProcess $selectedDrivers `
         -ListViewControl $State.Controls.lstDriverModels `
         -IdentifierProperty 'Model' `
@@ -966,13 +975,34 @@ function Invoke-DownloadSelectedDrivers {
         -WindowObject $State.Window `
         -MainThreadLogPath $State.LogFilePath `
         -ThrottleLimit $State.Controls.txtThreads.Text
+	}
+	catch {
+		WriteLog "Driver download operation failed: $($_.Exception.Message)"
+		$Button.IsEnabled = $true
+		$State.Controls.pbOverallProgress.Visibility = 'Collapsed'
+		$State.Controls.txtStatus.Text = 'Driver download failed. See the FFU log.'
+		if ($State.Window.IsVisible) {
+			Show-FFUDialog -Owner $State.Window -Message $_.Exception.Message -Title 'Driver Download Failed' -Icon Error | Out-Null
+		}
+		return
+	}
+	finally {
+		if ($null -ne $driverOperationContext) {
+			try { Remove-DriverDownloadOperation -Context $driverOperationContext }
+			catch { WriteLog "Driver operation cleanup failed; workspace retained: $($_.Exception.Message)" }
+		}
+		$State.Data.driverOperationContext = $null
+	}
+	if ($driverOperationContext.Cancelled) { return }
 
     $overallSuccess = $true
     $successfullyDownloaded = [System.Collections.Generic.List[PSCustomObject]]::new()
     $failedDownloads = [System.Collections.Generic.List[PSCustomObject]]::new()
+	$ignoredDriverFailures = [Collections.Generic.List[object]]::new()
+	$driverResults = @($parallelResults | Where-Object { $_ -is [hashtable] })
 
     # Check the results from the parallel processing tasks
-    if ($null -ne $parallelResults) {
+    if ($driverResults.Count -gt 0) {
         # Create a lookup from the original selected drivers to retain full metadata for mapping.
         $driverLookup = @{}
         foreach ($driver in $selectedDrivers) {
@@ -982,7 +1012,7 @@ function Invoke-DownloadSelectedDrivers {
         }
     
         # Filter for objects that could be results, avoiding stray log strings
-        foreach ($result in ($parallelResults | Where-Object { $_ -is [hashtable] })) {
+        foreach ($result in $driverResults) {
             if ($null -eq $result) { continue }
 
             # The result from Invoke-ParallelProcessing is a hashtable.
@@ -990,6 +1020,9 @@ function Invoke-DownloadSelectedDrivers {
             $modelName = $result['Identifier']
             $resultCode = $result['ResultCode']
             $driverPath = $result['DriverPath']
+			if ($result.ContainsKey('FailedDrivers') -and $null -ne $result['FailedDrivers']) {
+				foreach ($failure in @($result['FailedDrivers'])) { $ignoredDriverFailures.Add($failure) }
+			}
 
             if ([string]::IsNullOrWhiteSpace($modelName)) {
                 WriteLog "Could not determine model name from result object: $($result | ConvertTo-Json -Compress -Depth 3)"
@@ -1056,6 +1089,15 @@ function Invoke-DownloadSelectedDrivers {
             }
         }
     }
+	else {
+		$overallSuccess = $false
+		$failedDownloads.Add([pscustomobject]@{ Model = 'Selected models'; Status = 'Driver processing returned no results. Check the log for details.' })
+	}
+	if ($ignoredDriverFailures.Count -gt 0) {
+		WriteLog "WARNING: $(Get-DriverFailureSummary -FailedDrivers $ignoredDriverFailures.ToArray())"
+		$warningMessage = Get-DriverFailureSummary -FailedDrivers $ignoredDriverFailures.ToArray() -Concise
+		$warningMessage += "`n`nSee the log for error details:`n$($State.LogFilePath)"
+	}
 
     # Update the driver mapping JSON if there are any successful downloads
     if ($successfullyDownloaded.Count -gt 0) {
@@ -1111,27 +1153,54 @@ function Invoke-DownloadSelectedDrivers {
 
     $State.Controls.pbOverallProgress.Visibility = 'Collapsed'
     $Button.IsEnabled = $true
-    if ($overallSuccess) {
+    if ($overallSuccess -and $ignoredDriverFailures.Count -eq 0) {
         $State.Controls.txtStatus.Text = "All selected driver downloads processed."
         Show-FFUDialog -Owner $State.Window -Message "All selected driver downloads processed. Check status column for details." -Title "Download Process Finished" -Icon Information | Out-Null
     }
+	elseif ($overallSuccess) {
+		$State.Controls.txtStatus.Text = 'Driver downloads completed with warnings. Review the skipped drivers.'
+		Show-FFUDialog -Owner $State.Window -Message $warningMessage -Title 'Driver Downloads Completed with Warnings' -Icon Warning | Out-Null
+	}
     else {
         $State.Controls.txtStatus.Text = "Driver download failed. Resolve the errors and try again."
         $messageLines = [System.Collections.Generic.List[string]]::new()
         if ($failedDownloads.Count -gt 0) {
             $messageLines.Add("Driver download failed for:")
-            foreach ($item in ($failedDownloads | Select-Object -First 5)) {
+            foreach ($item in $failedDownloads) {
                 $messageLines.Add("- $($item.Model): $($item.Status)")
-            }
-            if ($failedDownloads.Count -gt 5) {
-                $messageLines.Add("...see the log for additional failures.")
             }
         }
         else {
             $messageLines.Add("One or more driver downloads failed. Check the log for details.")
         }
+		if ($ignoredDriverFailures.Count -gt 0) {
+			$messageLines.Add('')
+			$messageLines.Add($warningMessage)
+		}
         Show-FFUDialog -Owner $State.Window -Message ($messageLines -join [System.Environment]::NewLine) -Title "Driver Download Failed" -Icon Error | Out-Null
     }
+}
+
+function Stop-DriverDownloadOperation {
+	param([Parameter(Mandatory)][psobject]$State)
+
+	if ($null -ne $State.Data.driverOperationContext) {
+		try {
+			$context = $State.Data.driverOperationContext
+			Remove-DriverDownloadOperation -Context $context -Cancel -CancelOnly
+			if ($null -ne $context.ActiveJobId) {
+				$job = Get-Job -Id $context.ActiveJobId -ErrorAction SilentlyContinue
+				if ($null -ne $job) {
+					if ($context.OwnerPid -ne $PID -or $job.Name -ne "FFUDriver_$($context.OperationId)") {
+						throw 'Refusing to stop a driver job owned by another operation.'
+					}
+					Stop-Job -Job $job -ErrorAction Stop
+				}
+			}
+			Remove-DriverDownloadOperation -Context $context -Cancel
+		}
+		catch { WriteLog "Unable to stop/clean the UI driver operation; workspace retained: $($_.Exception.Message)" }
+	}
 }
 
 Export-ModuleMember -Function *

@@ -75,7 +75,8 @@ if (Get-Module -Name 'FFUUI.Core' -ErrorAction SilentlyContinue) {
     Remove-Module -Name 'FFUUI.Core' -Force
 }
 # Import Modules
-Import-Module "$PSScriptRoot\FFU.Common" -Force
+Import-Module "$PSScriptRoot\FFU.Common" -Force -ErrorAction Stop
+& (Get-Command -Name 'FFU.Common\Assert-FFUUnpackagedPowerShell' -ErrorAction Stop)
 Import-Module "$PSScriptRoot\FFUUI.Core" -Force
 
 # Set the log path 
@@ -602,6 +603,7 @@ $script:uiState.Controls.btnRun.Add_Click({
                 FilePath         = $pwshPath
                 ArgumentList     = $pwshArgs
                 WorkingDirectory = $config.FFUDevelopmentPath
+                Environment      = @{ FFU_BUILD_UI_LOG_PATH = $script:uiState.LogFilePath }
                 PassThru         = $true
             }
             if ($Host.Name -eq 'ConsoleHost') {
@@ -799,6 +801,7 @@ $window.Add_SourceInitialized({
 
 # Register cleanup to reclaim memory and revert LongPathsEnabled setting when the UI window closes
 $window.Add_Closed({
+		Stop-DriverDownloadOperation -State $script:uiState
         # Stop any running build process if the window is closed
         if ($null -ne $script:uiState.Data.currentBuildProcess) {
             WriteLog "UI closing, stopping background build process."

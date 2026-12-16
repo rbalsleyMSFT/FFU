@@ -92,6 +92,10 @@ The FFU Capture Location sets the `-FFUCaptureLocation` parameter that determine
 
 When apps are installed in a VM, the build still uses the VM for application installs and sysprep, but the actual FFU capture now happens on the host after the VHDX is optimized and remounted. That means completed images are written directly to this folder without creating a temporary SMB share, temporary local account, or capture ISO.
 
+FFU Builder temporarily prevents automatic device encryption in the build VM and restores the image's original setting after the VM shuts down. This applies to every Windows edition that uses a build VM. The temporary setting is applied to the working VHDX after any cache is created or copied, so it is not saved in the cache. The deployed image retains its original device-encryption setting.
+
+Before capture, FFU Builder checks the working disk for BitLocker encryption, including its Windows and data partitions. Microsoft does not support [capturing encrypted disks as FFUs](https://learn.microsoft.com/windows-hardware/manufacture/desktop/deploy-windows-using-full-flash-update--ffu). If a volume is encrypted, locked, or its status cannot be verified, the build stops and records the reason in the log. Decrypt the working image or rebuild an affected cache before trying again. If the BitLocker status provider is unavailable, run FFU Builder as administrator and ensure the host has the BitLocker management components available.
+
 Choose a path on fast storage with plenty of free space—the directory must be local to the host running `BuildFFUVM.ps1`, and large captures can easily exceed 25–30 GB. This location also feeds other options such as **Copy Additional FFU Files**, **Build USB Drive**, and **Remove FFU**, so keeping all finished images here keeps those workflows simple.
 
 ## Threads
@@ -257,13 +261,18 @@ Controls the `-AllowVHDXCaching` parameter. When enabled, FFU Builder caches the
 
 A cached VHDX is reused only when the cache metadata matches your current build inputs, including:
 
-- Windows release, version, and SKU
+- Windows release, version, SKU, architecture
 - Logical sector size (512 vs 4096)
 - Optional features selection
 - The exact set of update payload file names downloaded for that run (SSU/CU/.NET/etc.)
 - Disk size, Recovery layout, and the ordered data-partition name, label, file system, size, and **Fill Remaining** settings
+- The PE driver bundle hash when a cached VHDX contains drivers added to WinRE
 
 System, Windows, Recovery, and data drive letters do not affect cache matching. The per-data-partition **Persist Drive Letter** setting also does not affect matching. On a cache hit, FFU Builder copies the cached base and applies the current host build letters only to that working copy.
+
+When **Add PE Drivers to WinRE** is enabled, FFU Builder can use a matching standard VHDX cache and add the drivers to its working copy. If **Cache WinRE.wim in VHDX** is also enabled, the serviced WinRE is saved in a separate cache with a `winreDriverBundleHash` value. A matching driver-serviced cache can be reused even when the WinRE cache option is cleared. A driver-serviced cache is not used when **Add PE Drivers to WinRE** is cleared.
+
+Older matching caches remain eligible. FFU Builder checks the Recovery partition on the working copy and adjusts it when needed to meet the current size requirements.
 
 Cache metadata from the earlier drive-letter-aware schema is skipped rather than migrated or deleted. The first build after this change may create one replacement cache. Remove older VHDX and config pairs manually after confirming the replacement is usable.
 

@@ -37,7 +37,8 @@ function Save-MicrosoftDriversTask {
         [Parameter()]
         [bool]$CompressToWim = $false, # New parameter for compression
         [Parameter()]
-        [bool]$PreserveSourceOnCompress = $false
+        [bool]$PreserveSourceOnCompress = $false,
+		[pscustomobject]$DriverOperationContext
         # REMOVED: UI-related parameters
     )
         
@@ -47,6 +48,7 @@ function Save-MicrosoftDriversTask {
     $driverRelativePath = Join-Path -Path $make -ChildPath $modelName # Relative path for the driver folder
     $status = "Getting download link..." # Initial local status
     $success = $false
+	$failedDrivers = [Collections.Generic.List[object]]::new()
     $sanitizedModelName = ConvertTo-SafeName -Name $modelName
     if ($sanitizedModelName -ne $modelName) { WriteLog "Sanitized model name: '$modelName' -> '$sanitizedModelName'" }
     $makeDriversPath = Join-Path -Path $DriversFolder -ChildPath $make
@@ -55,9 +57,13 @@ function Save-MicrosoftDriversTask {
     # Initial status update
     if ($null -ne $ProgressQueue) { Invoke-ProgressUpdate -ProgressQueue $ProgressQueue -Identifier $modelName -Status "Checking..." }
     
+	$modelMutex = $null
+	$modelExisted = $true
     try {
-        # Check for existing drivers
-        $existingDriver = Test-ExistingDriver -Make $make -Model $modelName -DriversFolder $DriversFolder -Identifier $modelName -ProgressQueue $ProgressQueue
+		$ignoreErrors = Get-DriverIgnoreDownloadErrors -DriverItem $DriverItemData
+		$modelMutex = Get-DriverPublicationMutex -FinalPath $modelPath -Context $DriverOperationContext
+		$modelExisted = Test-Path -LiteralPath $modelPath
+        $existingDriver = Test-ExistingDriver -Make $make -Model $sanitizedModelName -DriversFolder $DriversFolder -Identifier $modelName -ProgressQueue $ProgressQueue
         if ($null -ne $existingDriver) {
             # Add the 'Model' property to the return object for consistency if it's not there
             if (-not $existingDriver.PSObject.Properties['Model']) {
@@ -73,7 +79,8 @@ function Save-MicrosoftDriversTask {
                 WriteLog "Attempting compression of existing folder '$sourceFolderPath' to '$wimFilePath'."
                 if ($null -ne $ProgressQueue) { Invoke-ProgressUpdate -ProgressQueue $ProgressQueue -Identifier $modelName -Status "Compressing existing..." }
                 try {
-                    $null = Compress-DriverFolderToWim -SourceFolderPath $sourceFolderPath -DestinationWimPath $wimFilePath -WimName $modelName -WimDescription "Drivers for $modelName" -PreserveSource:$PreserveSourceOnCompress -ErrorAction Stop
+					if (-not (Compress-DriverFolderToWim -SourceFolderPath $sourceFolderPath -DestinationWimPath $wimFilePath -WimName $modelName -WimDescription "Drivers for $modelName" `
+						-PreserveSource:$PreserveSourceOnCompress -DriverOperationContext $DriverOperationContext -ErrorAction Stop)) { throw 'Driver folder compression failed. See the FFU log.' }
                     $existingDriver.Status = "Compression successful"
                     $existingDriver.DriverPath = $wimRelativePath
                     $existingDriver.Success = $true
@@ -91,6 +98,7 @@ function Save-MicrosoftDriversTask {
         }
 
         ### GET THE DOWNLOAD LINK
+		Set-DriverModelDownloadState -ModelPath $modelPath -State Incomplete -Context $DriverOperationContext
         $status = "Getting download link..."
         if ($null -ne $ProgressQueue) { Invoke-ProgressUpdate -ProgressQueue $ProgressQueue -Identifier $modelName -Status $status }
 
@@ -264,9 +272,11 @@ function Save-MicrosoftDriversTask {
 
                 ### DOWNLOAD
                 $filePath = Join-Path -Path $makeDriversPath -ChildPath ($fileName)
-                WriteLog "Downloading $modelName driver file to $filePath"
-                # Use Start-BitsTransferWithRetry
-                Start-BitsTransferWithRetry -Source $downloadLink -Destination $filePath
+				$contentType = Get-SurfaceDriverContentType -FileName $fileName
+				$driverWorkspace = New-DriverExtractionWorkspace -Context $DriverOperationContext -DriversFolder $DriversFolder -FileName $fileName -FinalPath $modelPath -CachePath $filePath -ComponentName "$modelName | $fileName" -AllowShortName -RetainInstallerOnFailure
+				try {
+				WriteLog "Downloading $modelName driver file to '$($driverWorkspace.InputPath)'."
+				Save-DriverPackageToWorkspace -Workspace $driverWorkspace -Source $downloadLink
                 WriteLog "Download complete"
 
                 $fileExtension = [System.IO.Path]::GetExtension($filePath).ToLower()
@@ -276,102 +286,19 @@ function Save-MicrosoftDriversTask {
                     $status = "Waiting for MSI lock..."
                     if ($null -ne $ProgressQueue) { Invoke-ProgressUpdate -ProgressQueue $ProgressQueue -Identifier $modelName -Status $status }
 
-                    # Use a named mutex to ensure only one MSI extraction happens at a time across all parallel tasks
-                    $msiMutexName = "Global\FFUDevelopmentMSIExtractionMutex"
-                    $msiMutex = New-Object System.Threading.Mutex($false, $msiMutexName)
-
-                    try {
-                        WriteLog "Waiting to acquire global MSI extraction lock for '$modelName'..."
-                        $msiMutex.WaitOne() | Out-Null
-                        WriteLog "Acquired global MSI extraction lock for '$modelName'."
-
-                        # Loop indefinitely to wait for system mutex and handle MSIExec exit codes
-                        while ($true) {
-                            $mutexClear = $false
-
-                            # 1. Check System-level MSI Mutex
-                            try {
-                                $sysMutex = [System.Threading.Mutex]::OpenExisting("Global\_MSIExecute")
-                                $sysMutex.Dispose()
-                                $status = "Waiting for MSIExec..."
-                                if ($null -ne $ProgressQueue) { Invoke-ProgressUpdate -ProgressQueue $ProgressQueue -Identifier $modelName -Status $status }
-                                WriteLog "Another MSIExec installer is running (System Mutex Held). Waiting 5 seconds before rechecking for $modelName..."
-                                Start-Sleep -Seconds 5
-                                continue # Go back to start of while loop to re-check mutex
-                            }
-                            catch [System.Threading.WaitHandleCannotBeOpenedException] {
-                                # Mutex is clear, proceed to extraction attempt
-                                WriteLog "System MSI mutex clear. Proceeding with MSI extraction attempt for $modelName."
-                                $status = "Extracting Win$downloadedVersion $fileName"
-                                if ($null -ne $ProgressQueue) { Invoke-ProgressUpdate -ProgressQueue $ProgressQueue -Identifier $modelName -Status $status }
-                                $mutexClear = $true
-                            }
-                            catch {
-                                # Handle other potential errors when checking the mutex
-                                WriteLog "Warning: Error checking system MSI mutex for $($modelName): $_. Proceeding with caution."
-                                $status = "Extracting Win$downloadedVersion $fileName (Mutex Error)"
-                                if ($null -ne $ProgressQueue) { Invoke-ProgressUpdate -ProgressQueue $ProgressQueue -Identifier $modelName -Status $status }
-                                $mutexClear = $true # Proceed despite mutex error
-                            }
-
-                            # 2. Attempt Extraction (only if mutex was clear)
-                            if ($mutexClear) {
-                                WriteLog "Extracting MSI file to $modelPath"
-                                $arguments = "/a `"$($filePath)`" /qn TARGETDIR=`"$($modelPath)`""
-                                try {
-                                    # Use Invoke-Process. It will throw an error for any non-zero exit code.
-                                    Invoke-Process -FilePath "msiexec.exe" -ArgumentList $arguments -Wait $true -ErrorAction Stop | Out-Null
-                                    
-                                    # If Invoke-Process succeeded (didn't throw), extraction is complete.
-                                    WriteLog "Extraction complete for $modelName (Exit Code 0)."
-                                    
-                                    # Verification Step: Ensure the target folder is not empty.
-                                    $itemsInDest = Get-ChildItem -Path $modelPath -Recurse
-                                    if ($itemsInDest.Count -eq 0) {
-                                        WriteLog "VERIFICATION FAILED: MSI extraction for '$modelName' produced an empty folder. Retrying..."
-                                        $status = "Retrying (Empty Folder)"
-                                        if ($null -ne $ProgressQueue) { Invoke-ProgressUpdate -ProgressQueue $ProgressQueue -Identifier $modelName -Status $status }
-                                        Start-Sleep -Seconds 5
-                                        continue # Retry the whole process
-                                    }
-                                    
-                                    WriteLog "VERIFICATION PASSED: Target folder for '$modelName' is not empty."
-                                    break # Success, exit the while loop
-                                }
-                                catch {
-                                    # Catch errors thrown by Invoke-Process
-                                    $errorMessage = $_.Exception.Message
-                                    if ($errorMessage -match 'Process exited with code 1618') {
-                                        # Specific handling for MSIExec busy error (1618)
-                                        WriteLog "MSIExec collision detected (Exit Code 1618) for $modelName. Retrying after wait..."
-                                        $status = "Waiting (MSI Collision)..."
-                                        if ($null -ne $ProgressQueue) { Invoke-ProgressUpdate -ProgressQueue $ProgressQueue -Identifier $modelName -Status $status }
-                                        Start-Sleep -Seconds 5 # Wait before retrying
-                                        continue # Go back to start of while loop to re-check mutex/retry
-                                    }
-                                    else {
-                                        # Handle other errors from Invoke-Process (e.g., file not found, permissions, other exit codes)
-                                        WriteLog "Error during MSI extraction process for $($modelName): $errorMessage"
-                                        throw # Re-throw the original exception to be caught by the outer try/catch
-                                    }
-                                }
-                            } # End if ($mutexClear)
-                        } # End while ($true)
-                    }
-                    finally {
-                        if ($null -ne $msiMutex) {
-                            $msiMutex.ReleaseMutex()
-                            $msiMutex.Dispose()
-                            WriteLog "Released global MSI extraction lock for '$modelName'."
-                        }
-                    }
+					Invoke-DriverMsiExtraction -Workspace $driverWorkspace -ProgressQueue $ProgressQueue -Identifier $modelName -ContentType $contentType
                 }
                 elseif ($fileExtension -eq ".zip") {
                     $status = "Extracting Win$downloadedVersion $fileName"
                     if ($null -ne $ProgressQueue) { Invoke-ProgressUpdate -ProgressQueue $ProgressQueue -Identifier $modelName -Status $status }
-                    WriteLog "Extracting ZIP file to $modelPath"
+                    WriteLog "Extracting ZIP file to '$($driverWorkspace.OutputPath)'."
                     $ProgressPreference = 'SilentlyContinue'
-                    Expand-Archive -Path $filePath -DestinationPath $modelPath -Force
+					try { $null = Expand-Archive -LiteralPath $driverWorkspace.InputPath -DestinationPath $driverWorkspace.OutputPath -Force -ErrorAction Stop }
+					catch {
+						$zipException = [Exception]::new("ZIP extraction failed for '$fileName': $($_.Exception.Message) (error: $($_.FullyQualifiedErrorId)).", $_.Exception)
+						$zipException.Data['DriverFailureStage'] = 'Extraction'
+						throw $zipException
+					}
                     $ProgressPreference = 'Continue'
                     WriteLog "Extraction complete"
                 }
@@ -379,13 +306,19 @@ function Save-MicrosoftDriversTask {
                     WriteLog "Unsupported file type: $fileExtension"
                     throw "Unsupported file type: $fileExtension"
                 }
-                # Remove downloaded file
-                $status = "Cleaning up..."
-                if ($null -ne $ProgressQueue) { Invoke-ProgressUpdate -ProgressQueue $ProgressQueue -Identifier $modelName -Status $status }
-                WriteLog "Removing $filePath"
-                Remove-Item -Path $filePath -Force
-                WriteLog "Cleanup complete." # Changed log message slightly
+				Publish-DriverExtractionContent -Workspace $driverWorkspace -RequireInf -AllowProvisioningPackage -ContentType $contentType
+				}
+				catch {
+					$failedDrivers.Add((Resolve-DriverPackageFailure -ErrorRecord $_ -IgnoreErrors $ignoreErrors `
+						-Workspace $driverWorkspace -Make $make -Model $modelName -DriverName $fileName -Source $downloadLink `
+						-ValidationParameters @{ RequireInf = $true; AllowProvisioningPackage = $true; ContentType = $contentType }))
+					throw [Exception]::new("No usable drivers remain for Microsoft model '$modelName'. $($_.Exception.Message)", $_.Exception)
+				}
+				finally {
+					$null = Remove-DriverExtractionWorkspace -Workspace $driverWorkspace
+				}
         
+				Set-DriverModelDownloadState -ModelPath $modelPath -State Complete -Context $DriverOperationContext
                 # --- Compress to WIM if requested ---
                 if ($CompressToWim) {
                     $status = "Compressing..."
@@ -393,12 +326,13 @@ function Save-MicrosoftDriversTask {
                     $wimFileName = "$($modelName).wim"
                     # Corrected WIM path: WIM file should be next to the model folder, not inside it.
                     $destinationWimPath = Join-Path -Path $makeDriversPath -ChildPath $wimFileName
-                    $driverRelativePath = Join-Path -Path $make -ChildPath $wimFileName # Update relative path to the WIM file
                     WriteLog "Compressing '$modelPath' to '$destinationWimPath'..."
                     try {
                         # Use the function from the imported common module
-                        $compressResult = Compress-DriverFolderToWim -SourceFolderPath $modelPath -DestinationWimPath $destinationWimPath -WimName $modelName -WimDescription $modelName -PreserveSource:$PreserveSourceOnCompress -ErrorAction Stop
+						$compressResult = Compress-DriverFolderToWim -SourceFolderPath $modelPath -DestinationWimPath $destinationWimPath -WimName $modelName -WimDescription $modelName `
+							-PreserveSource:$PreserveSourceOnCompress -DriverOperationContext $DriverOperationContext -ErrorAction Stop
                         if ($compressResult) {
+							$driverRelativePath = Join-Path -Path $make -ChildPath $wimFileName
                             WriteLog "Compression successful for '$modelName'."
                             $status = "Completed & Compressed"
                         }
@@ -434,21 +368,24 @@ function Save-MicrosoftDriversTask {
         }
     }
     catch {
-        $status = "Error: $($_.Exception.Message.Split('.')[0])" # Shorten error message
+        $status = "Error: $($_.Exception.Message)"
         WriteLog "Error saving Microsoft drivers for $($modelName): $($_.Exception.Message)"
         $success = $false
-        Remove-DriverModelFolder -DriversFolder $DriversFolder -TargetFolder $modelPath -Description $modelName
+		if (-not $modelExisted) { Remove-DriverModelFolder -DriversFolder $DriversFolder -TargetFolder $modelPath -Description $modelName }
         # Enqueue the error status before returning
         if ($null -ne $ProgressQueue) { Invoke-ProgressUpdate -ProgressQueue $ProgressQueue -Identifier $modelName -Status $status }
         # Ensure return object is created even on error
-        return [PSCustomObject]@{ Model = $modelName; Status = $status; Success = $success; DriverPath = $null }
+        return [PSCustomObject]@{ Model = $modelName; Status = $status; Success = $success; DriverPath = $null; FailedDrivers = $failedDrivers.ToArray() }
     }
+	finally {
+		if ($null -ne $modelMutex) { $modelMutex.ReleaseMutex(); $modelMutex.Dispose() }
+	}
     
     # Enqueue the final status (success or error) before returning
     if ($null -ne $ProgressQueue) { Invoke-ProgressUpdate -ProgressQueue $ProgressQueue -Identifier $modelName -Status $status }
     
     # Return the final status (this is still used by Receive-Job for final confirmation)
-    return [PSCustomObject]@{ Model = $modelName; Status = $status; Success = $success; DriverPath = $driverRelativePath }
+    return [PSCustomObject]@{ Model = $modelName; Status = $status; Success = $success; DriverPath = $driverRelativePath; FailedDrivers = $failedDrivers.ToArray() }
 }
 
 Export-ModuleMember -Function *

@@ -163,6 +163,7 @@ function Get-GeneralDefaults {
         WindowsPartitionDriveLetter    = 'W'
         RecoveryPartitionDriveLetter   = 'R'
         LogicalSectorSize              = 512
+        VMTimeoutMinutes               = 180
         # Updates Tab Defaults
         UpdateLatestCU                 = $true
         UpdateLatestNet                = $true
@@ -186,6 +187,7 @@ function Get-GeneralDefaults {
         OfficeConfigXMLFilePath        = ""
         # Drivers Tab Defaults
         DriversFolder                  = $driversPath
+		DriversTempPath                 = Get-DriverWorkspaceDefaultRoot -DriversFolder $driversPath
         PEDriversFolder                = $peDriversPath
         DriversJsonPath                = $driversJsonPath
         DownloadDrivers                = $false
@@ -193,6 +195,8 @@ function Get-GeneralDefaults {
         CopyDrivers                    = $false
         CopyPEDrivers                  = $false
         UseDriversAsPEDrivers          = $false
+		AddPEDriversToWinRE            = $false
+		CacheWinREInVHDX               = $false
         UpdateADK                      = $true
         CompressDownloadedDriversToWim = $false
     }
@@ -411,6 +415,8 @@ function Update-DriverCheckboxStates {
     $compressWimChk = $State.Controls.chkCompressDriversToWIM
     $copyPEDriversChk = $State.Controls.chkCopyPEDrivers
     $useDriversAsPeChk = $State.Controls.chkUseDriversAsPEDrivers
+	$addPeDriversToWinReChk = $State.Controls.chkAddPEDriversToWinRE
+	$cacheWinReChk = $State.Controls.chkCacheWinREInVHDX
 
     # Default to enabled, then apply disabling rules
     $installDriversChk.IsEnabled = $true
@@ -431,14 +437,24 @@ function Update-DriverCheckboxStates {
         $installDriversChk.IsEnabled = $false
     }
 
-    # Sub-option visibility logic: only show UseDriversAsPEDrivers when CopyPEDrivers is checked
+	# Show PE options only while their parent is selected.
     if ($copyPEDriversChk.IsChecked) {
         $useDriversAsPeChk.Visibility = 'Visible'
+		$addPeDriversToWinReChk.Visibility = 'Visible'
+		$cacheWinReChk.Visibility = 'Visible'
+		$cacheWinReChk.IsEnabled = [bool]$addPeDriversToWinReChk.IsChecked
+		if (-not $addPeDriversToWinReChk.IsChecked) {
+			$cacheWinReChk.IsChecked = $false
+		}
     }
     else {
-        # Parent unchecked: hide and clear sub-option
         $useDriversAsPeChk.IsChecked = $false
+		$addPeDriversToWinReChk.IsChecked = $false
+		$cacheWinReChk.IsChecked = $false
         $useDriversAsPeChk.Visibility = 'Collapsed'
+		$addPeDriversToWinReChk.Visibility = 'Collapsed'
+		$cacheWinReChk.Visibility = 'Collapsed'
+		$cacheWinReChk.IsEnabled = $false
     }
 }
 
@@ -958,39 +974,55 @@ function Get-FFUBuilderDiskSpaceStatus {
 
 # Function to evaluate the local Hyper-V installation state
 function Get-FFUBuilderHyperVStatus {
-    [CmdletBinding()]
-    param()
+	[CmdletBinding()]
+	param()
 
-    try {
-        $hyperVFeature = Get-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V-All -ErrorAction Stop
-        switch ([string]$hyperVFeature.State) {
-            'Enabled' {
-                return [PSCustomObject]@{
-                    Level = 'Green'
-                    Message = 'Hyper-V is installed and ready.'
-                }
-            }
-            'EnablePending' {
-                return [PSCustomObject]@{
-                    Level = 'Yellow'
-                    Message = 'Hyper-V is installed, but a reboot is required before it is ready.'
-                }
-            }
-            default {
-                return [PSCustomObject]@{
-                    Level = 'Red'
-                    Message = "Hyper-V is not installed. Current feature state: $($hyperVFeature.State)."
-                }
-            }
-        }
-    }
-    catch {
-        WriteLog "Unable to determine Hyper-V installation state: $($_.Exception.Message)"
-        return [PSCustomObject]@{
-            Level = 'Red'
-            Message = 'Unable to determine the Hyper-V installation state.'
-        }
-    }
+	try {
+		$osInfo = Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop
+		if ($null -eq $osInfo -or [string]::IsNullOrWhiteSpace([string]$osInfo.Caption)) {
+			throw 'Windows operating system information did not include a caption.'
+		}
+
+		$isServer = $osInfo.Caption -match 'server'
+		if ($isServer) {
+			$hyperVFeature = Get-WindowsFeature -Name Hyper-V -ErrorAction Stop
+			$featureState = if ($null -ne $hyperVFeature) { [string]$hyperVFeature.InstallState } else { '' }
+			$installedState = 'Installed'
+		}
+		else {
+			$hyperVFeature = Get-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V-All -ErrorAction Stop
+			$featureState = if ($null -ne $hyperVFeature) { [string]$hyperVFeature.State } else { '' }
+			$installedState = 'Enabled'
+		}
+
+		if ([string]::IsNullOrWhiteSpace($featureState)) {
+			throw 'The Hyper-V feature query did not return an installation state.'
+		}
+
+		if ($featureState -eq $installedState) {
+			return [PSCustomObject]@{
+				Level = 'Green'
+				Message = 'Hyper-V is installed and ready.'
+			}
+		}
+		if (-not $isServer -and $featureState -eq 'EnablePending') {
+			return [PSCustomObject]@{
+				Level = 'Yellow'
+				Message = 'Hyper-V is installed, but a reboot is required before it is ready.'
+			}
+		}
+		return [PSCustomObject]@{
+			Level = 'Red'
+			Message = "Hyper-V is not installed. Current feature state: $featureState."
+		}
+	}
+	catch {
+		WriteLog "Unable to determine Hyper-V installation state: $($_.Exception.Message)"
+		return [PSCustomObject]@{
+			Level = 'Red'
+			Message = 'Unable to determine the Hyper-V installation state.'
+		}
+	}
 }
 
 # Function to update the Home page release status fields

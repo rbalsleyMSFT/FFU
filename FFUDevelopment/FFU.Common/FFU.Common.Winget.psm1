@@ -24,7 +24,8 @@ function Get-Application {
         [string]$WindowsArch,
         [Parameter(Mandatory = $true)]
         [string]$OrchestrationPath,
-        [switch]$SkipWin32Json
+        [switch]$SkipWin32Json,
+		[string]$InstallerArguments
     )
 
     # Block Company Portal from winget source
@@ -52,6 +53,7 @@ function Get-Application {
             WriteLog "Application '$AppName' appears to be already downloaded as content exists in '$appBaseFolderPathForCheck'. Skipping download."
             
             # Add silent install command(s) only if not skipping JSON generation (build-time scenario)
+			$existingResult = 0
             $appIsWin32Existing = ($Source -eq 'winget' -or ($Source -eq 'msstore' -and $AppId.StartsWith('XP')))
             if ($appIsWin32Existing -and -not $SkipWin32Json) {
                 $win32BasePath = Join-Path -Path "$AppsPath\Win32" -ChildPath $AppName
@@ -60,12 +62,13 @@ function Get-Application {
                     if ($archFolders) {
                         foreach ($archFolder in $archFolders) {
                             WriteLog "Adding silent install command for pre-downloaded $AppName ($($archFolder.Name)) to $OrchestrationPath\WinGetWin32Apps.json"
-                            Add-Win32SilentInstallCommand -AppFolder $AppName -AppFolderPath $archFolder.FullName -OrchestrationPath $OrchestrationPath -SubFolder $archFolder.Name | Out-Null
+							$addResult = Add-Win32SilentInstallCommand -AppFolder $AppName -AppFolderPath $archFolder.FullName -OrchestrationPath $OrchestrationPath -SubFolder $archFolder.Name -InstallerArguments $InstallerArguments -SkipRemoveOnFailure
+							if ($addResult -ne 0) { $existingResult = $addResult }
                         }
                     }
                     else {
                         WriteLog "Adding silent install command for pre-downloaded $AppName to $OrchestrationPath\WinGetWin32Apps.json"
-                        Add-Win32SilentInstallCommand -AppFolder $AppName -AppFolderPath $win32BasePath -OrchestrationPath $OrchestrationPath | Out-Null
+						$existingResult = Add-Win32SilentInstallCommand -AppFolder $AppName -AppFolderPath $win32BasePath -OrchestrationPath $OrchestrationPath -InstallerArchitecture $ApplicationArch -InstallerArguments $InstallerArguments -SkipRemoveOnFailure
                     }
                 }
             }
@@ -73,7 +76,7 @@ function Get-Application {
                 WriteLog "Skipping WinGetWin32Apps.json regeneration for pre-downloaded $AppName (UI mode)."
             }
             
-            return 0 # Success, already present
+			return $existingResult
         }
     }
     
@@ -209,6 +212,9 @@ function Get-Application {
         }
         
         if ($isUwpApp -and $appFolderPath -match 'Win32') {
+			if (-not $SkipWin32Json -and -not [string]::IsNullOrWhiteSpace($InstallerArguments)) {
+				WriteLog "Arguments are not applied to '$AppName': MSIX/AppX provisioning does not run a Win32 installer."
+			}
             # Handle UWP apps
             $NewAppPath = "$AppsPath\MSStore\$AppName"
             WriteLog "$AppName is a UWP app. Moving to $NewAppPath"
@@ -232,7 +238,7 @@ function Get-Application {
                 }
                 else {
                     WriteLog "$AppName is a Win32 app. Adding silent install command to $OrchestrationPath\WinGetWin32Apps.json"
-                    $result = Add-Win32SilentInstallCommand -AppFolder $AppName -AppFolderPath $appFolderPath -OrchestrationPath $OrchestrationPath -SubFolder $subFolderForCommand
+					$result = Add-Win32SilentInstallCommand -AppFolder $AppName -AppFolderPath $appFolderPath -OrchestrationPath $OrchestrationPath -SubFolder $subFolderForCommand -InstallerArchitecture $arch -InstallerArguments $InstallerArguments
                 }
             }
             else {
@@ -371,6 +377,9 @@ function Start-WingetAppDownloadTask {
     $appName = $ApplicationItemData.Name
     $appId = $ApplicationItemData.Id
     $source = $ApplicationItemData.Source
+	$installerArguments = if ($source -eq 'winget' -and $ApplicationItemData.PSObject.Properties['InstallerArguments']) {
+		$ApplicationItemData.InstallerArguments
+	}
     $status = "Checking..."
     $resultCode = -1
     $sanitizedAppName = ConvertTo-SafeName -Name $appName
@@ -468,7 +477,7 @@ function Start-WingetAppDownloadTask {
                                 }
 
                                 WriteLog "Adding silent install command for pre-downloaded $sanitizedAppName ($($archFolder.Name)) to $OrchestrationPath\WinGetWin32Apps.json"
-                                $addResult = Add-Win32SilentInstallCommand -AppFolder $sanitizedAppName -AppFolderPath $archFolder.FullName -OrchestrationPath $OrchestrationPath -SubFolder $archFolder.Name -SkipRemoveOnFailure
+								$addResult = Add-Win32SilentInstallCommand -AppFolder $sanitizedAppName -AppFolderPath $archFolder.FullName -OrchestrationPath $OrchestrationPath -SubFolder $archFolder.Name -InstallerArguments $installerArguments -SkipRemoveOnFailure
                                 if ($addResult -ne 0) {
                                     $status = "Error: Failed to generate silent install command for $sanitizedAppName ($($archFolder.Name))"
                                     WriteLog $status
@@ -488,7 +497,7 @@ function Start-WingetAppDownloadTask {
                             }
 
                             WriteLog "Adding silent install command for pre-downloaded $sanitizedAppName to $OrchestrationPath\WinGetWin32Apps.json"
-                            $addResult = Add-Win32SilentInstallCommand -AppFolder $sanitizedAppName -AppFolderPath $appFolder -OrchestrationPath $OrchestrationPath -SkipRemoveOnFailure
+							$addResult = Add-Win32SilentInstallCommand -AppFolder $sanitizedAppName -AppFolderPath $appFolder -OrchestrationPath $OrchestrationPath -InstallerArchitecture $ApplicationItemData.Architecture -InstallerArguments $installerArguments -SkipRemoveOnFailure
                             if ($addResult -ne 0) {
                                 $status = "Error: Failed to generate silent install command for $sanitizedAppName"
                                 WriteLog $status
@@ -513,6 +522,9 @@ function Start-WingetAppDownloadTask {
                 $folderSize = (Get-ChildItem -Path $appFolder -Recurse | Measure-Object -Property Length -Sum -ErrorAction SilentlyContinue).Sum
                 if ($folderSize -gt 1MB) {
                     $appFound = $true
+					if (-not $SkipWin32Json -and -not [string]::IsNullOrWhiteSpace($installerArguments)) {
+						WriteLog "Arguments are not applied to '$appName': MSIX/AppX provisioning does not run a Win32 installer."
+					}
                     $status = "Already downloaded (MSStore)"
                     Invoke-ProgressUpdate -ProgressQueue $ProgressQueue -Identifier $appId -Status $status
                     WriteLog "Found '$appName' content in '$appFolder'."
@@ -628,6 +640,7 @@ function Start-WingetAppDownloadTask {
                     ApplicationArch   = $ApplicationItemData.Architecture
                     WindowsArch       = $WindowsArch
                     OrchestrationPath = $OrchestrationPath
+					InstallerArguments = $installerArguments
                     ErrorAction       = 'Stop'
                 }
                 if ($SkipWin32Json) {
@@ -719,6 +732,16 @@ function Start-WingetAppDownloadTask {
     return @{ Id = $appId; Status = $status; ResultCode = $resultCode }
 }
 
+function Get-WinGetGeneratedInstallerArguments {
+	param([pscustomobject]$App)
+
+	if ($App.source -eq 'winget' -and $App.PSObject.Properties['Arguments'] -and $App.Arguments -is [string] -and
+		(-not $App.PSObject.Properties['CommandLine'] -or [string]::IsNullOrWhiteSpace($App.CommandLine)) -and
+		-not [string]::IsNullOrWhiteSpace($App.Arguments)) {
+		return $App.Arguments
+	}
+}
+
 function Get-Apps {
     [CmdletBinding()]
     param (
@@ -778,10 +801,11 @@ function Get-Apps {
     $itemsToProcess = $apps.apps | ForEach-Object {
         $appArch = if ($_.PSObject.Properties['architecture']) { $_.architecture } else { $WindowsArch }
         [PSCustomObject]@{
-            Name         = $_.name
-            Id           = $_.id
-            Source       = $_.source
-            Architecture = $appArch
+			Name               = $_.name
+			Id                 = $_.id
+			Source             = $_.source
+			Architecture       = $appArch
+			InstallerArguments = Get-WinGetGeneratedInstallerArguments -App $_
         }
     }
     
@@ -813,16 +837,14 @@ function Get-Apps {
     
     WriteLog "Parallel download of applications completed."
     
-    # Post-processing: Override CommandLine / Arguments from AppList.json if provided
-    # Users may supply custom silent install commands or arguments. These optional
-    # properties (CommandLine, Arguments) in AppList.json replace the auto-generated
-    # values in WinGetWin32Apps.json. Keyed by Name.
+	# Apply raw overrides not handled during command generation, along with exit-code settings.
     try {
         $overrideMap = @{}
         foreach ($app in $apps.apps) {
             if ($app.source -in @('winget', 'msstore')) {
                 $hasCmd = ($app.PSObject.Properties['CommandLine'] -and -not [string]::IsNullOrWhiteSpace($app.CommandLine))
-                $hasArgs = ($app.PSObject.Properties['Arguments'] -and -not [string]::IsNullOrWhiteSpace($app.Arguments))
+				$hasArgs = ($app.PSObject.Properties['Arguments'] -and -not [string]::IsNullOrWhiteSpace($app.Arguments) -and
+					-not (Get-WinGetGeneratedInstallerArguments -App $app))
                 $hasAdd = ($app.PSObject.Properties['AdditionalExitCodes'] -and -not [string]::IsNullOrWhiteSpace($app.AdditionalExitCodes))
                 $hasIgnore = ($app.PSObject.Properties['IgnoreNonZeroExitCodes'])
                 if ($hasCmd -or $hasArgs -or $hasAdd -or $hasIgnore) {
@@ -1379,25 +1401,132 @@ function Set-FileContentAtomic {
 }
     
 function Get-WinGetYamlScalarValue {
-    [CmdletBinding()]
-    param(
-        [Parameter(Mandatory = $true)]
-        [string]$YamlText,
-        [Parameter(Mandatory = $true)]
-        [string]$Key
-    )
-    
-    # Extract a simple "Key: Value" scalar from a Winget YAML file
-    $regexOptions = [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::Multiline
-    $pattern = "^\s*$Key\s*:\s*(?<val>.+?)\s*$"
-    $m = [regex]::Match($YamlText, $pattern, $regexOptions)
-    if (-not $m.Success) {
-        return $null
-    }
-    
-    $value = $m.Groups['val'].Value.Trim()
-    $value = $value.Trim("'").Trim('"')
-    return $value
+	[CmdletBinding()]
+	param(
+		[string]$YamlText,
+		[Parameter(Mandatory = $true)]
+		[string]$Key,
+		[switch]$RootOnly
+	)
+
+	$indent = if ($RootOnly) { '' } else { '[ \t]*' }
+	$scalar = [regex]::Match($YamlText, "(?im)^$indent$([regex]::Escape($Key))[ \t]*:(?<value>[^\r\n]*)")
+	if (-not $scalar.Success) { return $null }
+
+	$value = $scalar.Groups['value'].Value.Trim()
+	if ($value.Length -ge 2) {
+		if ($value.StartsWith("'") -and $value.EndsWith("'")) {
+			return $value.Substring(1, $value.Length - 2).Replace("''", "'")
+		}
+		if ($value.StartsWith('"') -and $value.EndsWith('"')) {
+			return $value.Substring(1, $value.Length - 2) -replace '\\([\\"])', '$1'
+		}
+	}
+	return $value
+}
+
+function Get-WinGetYamlSection {
+	param([string]$YamlText, [string]$Key)
+
+	# WinGet emits block mappings and sequences; sequence entries may have no additional indent.
+	$section = [regex]::Match($YamlText, "(?ims)^${Key}[ \t]*:[^\r\n]*(?:\r?\n|\z)(?<body>.*?)(?=^[^ \t\r\n#-]|\z)")
+	if ($section.Success) { return $section.Groups['body'].Value }
+}
+
+function Get-WinGetYamlSequenceItem {
+	param([string]$YamlText)
+
+	$pattern = '(?ms)^(?<prefix>(?<indent> *)- +)(?<body>.*?)(?=^\k<indent>- +|\z)'
+	foreach ($item in [regex]::Matches($YamlText, $pattern)) {
+		$indent = $item.Groups['prefix'].Length
+		$item.Groups['body'].Value -replace "(?m)^ {$indent}", ''
+	}
+}
+
+function Get-WinGetNestedInstaller {
+	param(
+		[string]$YamlText,
+		[string]$Architecture,
+		[string]$AppFolderPath
+	)
+
+	if ($YamlText -notmatch '(?im)^[ \t]*NestedInstallerFiles[ \t]*:') { return }
+
+	$packageFiles = Get-WinGetYamlSection -YamlText $YamlText -Key 'NestedInstallerFiles'
+	$installerSection = Get-WinGetYamlSection -YamlText $YamlText -Key 'Installers'
+	$installers = @(foreach ($installerYaml in (Get-WinGetYamlSequenceItem -YamlText $installerSection)) {
+		[pscustomobject]@{
+			YamlText     = $installerYaml
+			Architecture = Get-WinGetYamlScalarValue -YamlText $installerYaml -Key 'Architecture' -RootOnly
+			NestedFiles  = Get-WinGetYamlSection -YamlText $installerYaml -Key 'NestedInstallerFiles'
+		}
+	})
+	if ($null -eq $packageFiles -and -not ($installers | Where-Object { $null -ne $_.NestedFiles })) { return }
+
+	$selectedInstaller = $null
+	if ($installers.Count -eq 1) {
+		# WinGet exports the installer it selected, including after an architecture fallback.
+		$selectedInstaller = $installers[0]
+	}
+	elseif ($installers.Count -gt 1) {
+		$matchingInstallers = @($installers | Where-Object { $_.Architecture -eq $Architecture })
+		if ($matchingInstallers.Count -ne 1) {
+			throw [IO.InvalidDataException]::new("Could not select one installer block for architecture '$Architecture'.")
+		}
+		$selectedInstaller = $matchingInstallers[0]
+	}
+
+	$selectedYaml = if ($null -ne $selectedInstaller) { $selectedInstaller.YamlText } else { '' }
+	$nestedFiles = $packageFiles
+	if ($null -ne $selectedInstaller -and $null -ne $selectedInstaller.NestedFiles) {
+		$nestedFiles = $selectedInstaller.NestedFiles
+	}
+
+	$relativePath = $null
+	if ($null -ne $nestedFiles) {
+		$fileEntries = @(Get-WinGetYamlSequenceItem -YamlText $nestedFiles)
+		if ($fileEntries.Count -ne 1) {
+			throw [IO.InvalidDataException]::new('NestedInstallerFiles must declare exactly one installer.')
+		}
+
+		$relativePath = Get-WinGetYamlScalarValue -YamlText $fileEntries[0] -Key 'RelativeFilePath' -RootOnly
+		if ([string]::IsNullOrWhiteSpace($relativePath) -or [IO.Path]::IsPathRooted($relativePath) -or
+			$relativePath -match '(^|[\\/])\.\.([\\/]|$)|[<>:"|?*\x00-\x1f]') {
+			throw [IO.InvalidDataException]::new("Nested installer path must be relative to the app folder: '$relativePath'.")
+		}
+
+		$nestedType = Get-WinGetYamlScalarValue -YamlText $selectedYaml -Key 'NestedInstallerType' -RootOnly
+		if (-not $nestedType) {
+			$nestedType = Get-WinGetYamlScalarValue -YamlText $YamlText -Key 'NestedInstallerType' -RootOnly
+		}
+		if ($nestedType -eq 'portable' -or [IO.Path]::GetExtension($relativePath) -notin @('.exe', '.msi')) {
+			throw [IO.InvalidDataException]::new("Nested installer must be an installable EXE or MSI: '$relativePath'.")
+		}
+
+		$rootPath = (Resolve-Path -LiteralPath $AppFolderPath -ErrorAction Stop).ProviderPath.TrimEnd('\') + '\'
+		$installerPath = [IO.Path]::GetFullPath($relativePath.Replace('/', '\'), $rootPath)
+		if (-not $installerPath.StartsWith($rootPath, [StringComparison]::OrdinalIgnoreCase)) {
+			throw [IO.InvalidDataException]::new("Nested installer path escapes the app folder: '$relativePath'.")
+		}
+		if (-not (Test-Path -LiteralPath $installerPath -PathType Leaf -ErrorAction Stop)) {
+			throw [IO.InvalidDataException]::new("Nested installer file not found: '$relativePath'.")
+		}
+		for ($itemPath = $installerPath; $itemPath.Length -ge $rootPath.Length; $itemPath = [IO.Path]::GetDirectoryName($itemPath)) {
+			if ([IO.File]::GetAttributes($itemPath) -band [IO.FileAttributes]::ReparsePoint) {
+				throw [IO.InvalidDataException]::new("Nested installer path contains a reparse point: '$relativePath'.")
+			}
+		}
+		$relativePath = [IO.Path]::GetRelativePath($rootPath, $installerPath)
+	}
+
+	$switches = Get-WinGetYamlSection -YamlText $selectedYaml -Key 'InstallerSwitches'
+	$silentSwitch = Get-WinGetYamlScalarValue -YamlText $switches -Key 'Silent'
+	if (-not $silentSwitch) {
+		$switches = Get-WinGetYamlSection -YamlText $YamlText -Key 'InstallerSwitches'
+		$silentSwitch = Get-WinGetYamlScalarValue -YamlText $switches -Key 'Silent'
+	}
+
+	[pscustomobject]@{ RelativePath = $relativePath; SilentSwitch = $silentSwitch }
 }
     
 function Add-Win32DependencySilentInstallCommands {
@@ -1466,6 +1595,42 @@ function Add-Win32DependencySilentInstallCommands {
     return 0
 }
     
+function Test-WinGetMsiExplicitTarget {
+	param(
+		[string]$Arguments,
+		[string]$AppName
+	)
+
+	# Keep quoted MSI paths and PROPERTY="..." values intact when looking for package selectors.
+	$tokenMatches = [regex]::Matches($Arguments, '\G(?:\s+|(?<token>(?>[^\s"\\]+|\\[\\"]|\\(?![\\"])|"(?:[^"\\]|\\.)*")+))')
+	if ($tokenMatches.Count -eq 0 -or ($tokenMatches[-1].Index + $tokenMatches[-1].Length) -ne $Arguments.Length) {
+		throw "Arguments for '$AppName' contain an unmatched double quote."
+	}
+
+	$tokens = @(foreach ($tokenMatch in $tokenMatches) {
+		if ($tokenMatch.Groups['token'].Success) { $tokenMatch.Groups['token'].Value }
+	})
+	$selectorPattern = '^(?<option>[-/](?:i|package|a|x|uninstall|f[poedcaumsv]*|j[um]?|p|update))(?<target>"[^"]*")?$'
+	$hasExplicitTarget = $false
+	for ($index = 0; $index -lt $tokens.Count; $index++) {
+		$optionText = $tokens[$index]
+		if ($optionText.StartsWith('"')) { $optionText = $optionText.Trim('"') }
+		$selector = [regex]::Match($optionText, $selectorPattern, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+		if (-not $selector.Success) { continue }
+
+		$option = $selector.Groups['option'].Value
+		$target = $selector.Groups['target'].Value
+		if (-not $selector.Groups['target'].Success -and $index + 1 -lt $tokens.Count) {
+			$target = $tokens[$index + 1]
+		}
+		if ([string]::IsNullOrWhiteSpace($target.Trim('"')) -or $target -match '^[-/]|^[a-z_]\w*=') {
+			throw "Arguments for '$AppName' specify $option without a package or product code. Enter only installer switches to use FFU's MSI path."
+		}
+		$hasExplicitTarget = $true
+	}
+	return $hasExplicitTarget
+}
+
 function Add-Win32SilentInstallCommand {
     [CmdletBinding()]
     param (
@@ -1480,167 +1645,101 @@ function Add-Win32SilentInstallCommand {
         [string]$BasePathOverride,
         [string]$PackageIdentifier,
         [string]$DependencyFor,
-        [switch]$SkipRemoveOnFailure
+        [switch]$SkipRemoveOnFailure,
+		[string]$InstallerArguments,
+		[string]$InstallerArchitecture
     )
     
     $appName = $AppFolder
     $appFolderPath = $AppFolderPath
     
-    # Discover installer candidates (top-level files only)
-    $installerCandidates = Get-ChildItem -Path "$appFolderPath\*" -Include "*.exe", "*.msi" -File -ErrorAction SilentlyContinue
-    if (-not $installerCandidates) {
-        WriteLog "No win32 app installers were found. Skipping the inclusion of $AppFolder"
-    
-        # Avoid removing shared folders (ex: Dependencies) or pre-downloaded content when requested
-        if (-not $SkipRemoveOnFailure) {
-            Remove-Item -Path $AppFolderPath -Recurse -Force
-        }
-    
-        return 1
-    }
-    
-    # Read the exported WinGet YAML (explicit file if provided; otherwise pick the first YAML found)
-    $yamlFile = $null
-    if (-not [string]::IsNullOrWhiteSpace($YamlFilePath)) {
-        $yamlFile = Get-Item -LiteralPath $YamlFilePath -ErrorAction Stop
-    }
-    else {
-        $yamlFile = Get-ChildItem -Path "$appFolderPath\*" -Include "*.yaml" -File -ErrorAction Stop | Select-Object -First 1
-    }
-    $yamlText = Get-Content -Path $yamlFile.FullName -Raw
+	# Resolve declared ZIP installers before looking for top-level binaries.
+	$yamlFile = if ($YamlFilePath) {
+		Get-Item -LiteralPath $YamlFilePath -ErrorAction Stop
+	}
+	else {
+		Get-ChildItem -LiteralPath $appFolderPath -Filter '*.yaml' -File -ErrorAction Stop | Select-Object -First 1
+	}
+	if ($null -eq $yamlFile) {
+		WriteLog "No exported WinGet YAML manifest was found for '$appName' in '$appFolderPath'."
+		return 6
+	}
+	$yamlText = Get-Content -LiteralPath $yamlFile.FullName -Raw -ErrorAction Stop
+	if ([string]::IsNullOrWhiteSpace($yamlText)) {
+		WriteLog "The exported WinGet YAML manifest for '$appName' is empty: '$($yamlFile.FullName)'."
+		return 6
+	}
+	if (-not $InstallerArchitecture -and -not $DependencyFor) {
+		$InstallerArchitecture = $SubFolder
+	}
 
-    # When multiple installers exist in the folder (common for Dependencies), do NOT guess.
-    # WinGet exports use the same basename for installer and YAML, so select the installer by YAML basename.
-    if ($installerCandidates.Count -gt 1) {
-        $expectedInstallerBaseName = $yamlFile.BaseName
-        $matchedInstallers = $installerCandidates | Where-Object { $_.BaseName -ieq $expectedInstallerBaseName }
+	try {
+		$nestedInstaller = Get-WinGetNestedInstaller -YamlText $yamlText -Architecture $InstallerArchitecture -AppFolderPath $appFolderPath
+	}
+	catch [IO.InvalidDataException] {
+		WriteLog "Could not resolve nested installer for '$appName' in '$appFolderPath': $($_.Exception.Message)"
+		if (-not $SkipRemoveOnFailure) {
+			Remove-Item -LiteralPath $appFolderPath -Recurse -Force
+		}
+		return 6
+	}
 
-        if ($matchedInstallers -and $matchedInstallers.Count -gt 0) {
-            $installerCandidates = $matchedInstallers
-        }
-        else {
-            WriteLog "Multiple installers found but none matched YAML basename '$expectedInstallerBaseName' in '$appFolderPath'."
-            if (-not $SkipRemoveOnFailure) {
-                Remove-Item -Path $appFolderPath -Recurse -Force
-            }
-            return 6
-        }
-    }
-    
-    # Attempt to resolve the correct installer from YAML NestedInstallerFiles within the matching Architecture block
-    $desiredArch = if (-not [string]::IsNullOrEmpty($SubFolder)) { $SubFolder } else { $null }
-    $relativeFromYaml = $null
-    $blockSilent = $null
-    
-    $regexOptions = [System.Text.RegularExpressions.RegexOptions]::IgnoreCase
-    $pattern = '-\s+Architecture:\s*(?<arch>\S+)[\s\S]*?NestedInstallerFiles:\s*-\s*RelativeFilePath:\s*(?<path>.+?)\r?\n'
-    $yamlMatches = [regex]::Matches($yamlText, $pattern, $regexOptions)
-    
-    $selectedMatch = $null
-    if ($yamlMatches.Count -gt 0) {
-        if ($desiredArch) {
-            foreach ($m in $yamlMatches) {
-                if ($m.Groups['arch'].Value -ieq $desiredArch) {
-                    $selectedMatch = $m
-                    break
-                }
-            }
-        }
-        if (-not $selectedMatch) {
-            $selectedMatch = $yamlMatches[0]
-        }
-    
-        $pathValue = $selectedMatch.Groups['path'].Value.Trim()
-        $pathValue = $pathValue.Trim("'").Trim('"')
-        $relativeFromYaml = $pathValue
-    
-        # Extract a Silent switch from within the same installer block if present
-        $startIndex = $selectedMatch.Index
-        $nextIndex = -1
-        for ($i = 0; $i -lt $yamlMatches.Count; $i++) {
-            if ($yamlMatches[$i].Index -gt $startIndex) {
-                $nextIndex = $yamlMatches[$i].Index
-                break
-            }
-        }
-        if ($nextIndex -gt -1) {
-            $blockText = $yamlText.Substring($startIndex, $nextIndex - $startIndex)
-        }
-        else {
-            $blockText = $yamlText.Substring($startIndex)
-        }
-        $blockSilentMatch = [regex]::Match($blockText, 'InstallerSwitches:[\s\S]*?Silent:\s*(.+?)\r?\n', $regexOptions)
-        if ($blockSilentMatch.Success) {
-            $blockSilent = $blockSilentMatch.Groups[1].Value.Trim().Trim("'").Trim('"')
-        }
-    }
-    
-    # Resolve Silent switch (prefer block-level, fallback to first Silent in file)
-    $silentInstallSwitch = $blockSilent
-    if ([string]::IsNullOrEmpty($silentInstallSwitch)) {
-        $globalSilentMatch = [regex]::Match($yamlText, 'Silent:\s*(.+)', $regexOptions)
-        $silentInstallSwitch = $globalSilentMatch.Groups[1].Value.Trim().Trim("'").Trim('"')
-    }
-    if (-not $silentInstallSwitch) {
-        WriteLog "Silent install switch for $appName could not be found. Skipping the inclusion of $appName."
-    
-        # Avoid removing shared folders (ex: Dependencies) or pre-downloaded content when requested
-        if (-not $SkipRemoveOnFailure) {
-            Remove-Item -Path $appFolderPath -Recurse -Force
-        }
-    
-        return 2
-    }
-    
-    # Choose final installer path and extension
-    $resolvedRelativePath = $null
-    $installerExt = $null
-    
-    if ($installerCandidates.Count -eq 1 -and -not $relativeFromYaml) {
-        # Single installer – keep current behavior
-        $resolvedRelativePath = $installerCandidates[0].Name
-        $installerExt = $installerCandidates[0].Extension
-        WriteLog "Single installer detected ($resolvedRelativePath). Using current behavior."
-    }
-    else {
-        if ($relativeFromYaml) {
-            $normalizedPath = ($relativeFromYaml -replace '/', '\')
-            $resolvedRelativePath = $normalizedPath
-            $installerExt = [System.IO.Path]::GetExtension($normalizedPath)
-            if ([string]::IsNullOrEmpty($installerExt)) {
-                $leafName = [System.IO.Path]::GetFileName($normalizedPath)
-                $matchedCandidate = $installerCandidates | Where-Object { $_.Name -ieq $leafName } | Select-Object -First 1
-                if ($matchedCandidate) {
-                    $installerExt = $matchedCandidate.Extension
-                }
-            }
-            WriteLog "Multiple installers found. Selected by YAML NestedInstallerFiles: $resolvedRelativePath"
-        }
-        if (-not $resolvedRelativePath) {
-            # Fallbacks when YAML lacks NestedInstallerFiles or couldn't be matched
-            $msis = $installerCandidates | Where-Object { $_.Extension -ieq ".msi" }
-            if ($msis.Count -eq 1) {
-                $resolvedRelativePath = $msis[0].Name
-                $installerExt = ".msi"
-                WriteLog "Multiple installers found. YAML not used. Falling back to single MSI: $resolvedRelativePath"
-            }
-            else {
-                $exes = $installerCandidates | Where-Object { $_.Extension -ieq ".exe" }
-                if ($exes.Count -eq 1) {
-                    $resolvedRelativePath = $exes[0].Name
-                    $installerExt = ".exe"
-                    WriteLog "Multiple installers found. YAML not used. Falling back to single EXE: $resolvedRelativePath"
-                }
-                else {
-                    WriteLog "Multiple installers found and ambiguous for '$appName' in '$appFolderPath'."
-                    if (-not $SkipRemoveOnFailure) {
-                        Remove-Item -Path $appFolderPath -Recurse -Force
-                    }
-                    return 6
-                }
-            }
-        }
-    }
+	$resolvedRelativePath = if ($nestedInstaller) { $nestedInstaller.RelativePath }
+	if ($resolvedRelativePath) {
+		WriteLog "Selected installer for '$appName' from NestedInstallerFiles: $resolvedRelativePath"
+	}
+	else {
+		$installerCandidates = @(Get-ChildItem -LiteralPath $appFolderPath -File -ErrorAction Stop | Where-Object { $_.Extension -in @('.exe', '.msi') })
+		if ($installerCandidates.Count -eq 0) {
+			WriteLog "No win32 app installers were found. Skipping the inclusion of $AppFolder"
+			if (-not $SkipRemoveOnFailure) {
+				Remove-Item -LiteralPath $appFolderPath -Recurse -Force
+			}
+			return 1
+		}
+
+		# Multiple WinGet exports share a folder for dependencies. Match the installer to its manifest.
+		if ($installerCandidates.Count -gt 1) {
+			$installerCandidates = @($installerCandidates | Where-Object BaseName -eq $yamlFile.BaseName)
+		}
+		$installer = if ($installerCandidates.Count -eq 1) {
+			$installerCandidates[0]
+		}
+		else {
+			$msis = @($installerCandidates | Where-Object Extension -eq '.msi')
+			$exes = @($installerCandidates | Where-Object Extension -eq '.exe')
+			if ($msis.Count -eq 1) { $msis[0] }
+			elseif ($exes.Count -eq 1) { $exes[0] }
+		}
+		if ($null -eq $installer) {
+			WriteLog "Could not select one installer for '$appName' matching '$($yamlFile.Name)' in '$appFolderPath'."
+			if (-not $SkipRemoveOnFailure) {
+				Remove-Item -LiteralPath $appFolderPath -Recurse -Force
+			}
+			return 6
+		}
+		$resolvedRelativePath = $installer.Name
+		WriteLog "Selected top-level installer for '$appName': $resolvedRelativePath"
+	}
+
+	$hasInstallerArguments = -not [string]::IsNullOrWhiteSpace($InstallerArguments)
+	$silentInstallSwitch = if ($hasInstallerArguments) {
+		$InstallerArguments
+	}
+	elseif ($nestedInstaller) {
+		$nestedInstaller.SilentSwitch
+	}
+	else {
+		$globalSilentMatch = [regex]::Match($yamlText, 'Silent:\s*(.+)', [Text.RegularExpressions.RegexOptions]::IgnoreCase)
+		$globalSilentMatch.Groups[1].Value.Trim().Trim("'").Trim('"')
+	}
+	if (-not $silentInstallSwitch) {
+		WriteLog "Silent install switch for $appName could not be found. Skipping the inclusion of $appName."
+		if (-not $SkipRemoveOnFailure) {
+			Remove-Item -LiteralPath $appFolderPath -Recurse -Force
+		}
+		return 2
+	}
     
     # Build the VM install base path on the Apps media.
     $basePath = $null
@@ -1655,18 +1754,20 @@ function Add-Win32SilentInstallCommand {
     }
     
     # Build final command/arguments
-    if ($installerExt -ieq ".exe") {
+    if ([IO.Path]::GetExtension($resolvedRelativePath) -ieq ".exe") {
         $silentInstallCommand = "$basePath\$resolvedRelativePath"
-    }
-    elseif ($installerExt -ieq ".msi") {
-        $silentInstallCommand = "msiexec"
-        $silentInstallSwitch = "/i `"$basePath\$resolvedRelativePath`" $silentInstallSwitch"
     }
     else {
-        # Default path usage if extension could not be inferred
-        $silentInstallCommand = "$basePath\$resolvedRelativePath"
+        $silentInstallCommand = "msiexec"
+		if ($hasInstallerArguments -and (Test-WinGetMsiExplicitTarget -Arguments $silentInstallSwitch -AppName $appName)) {
+			if (-not [string]::IsNullOrEmpty($SubFolder)) {
+				throw "Arguments for '$appName' specify an MSI path or product code for an architecture-specific installer. Enter only switches to use each architecture's MSI."
+			}
+		}
+		else {
+			$silentInstallSwitch = "/i `"$basePath\$resolvedRelativePath`" $silentInstallSwitch"
+		}
     }
-    
     # Path to the JSON file
     $wingetWin32AppsJson = "$OrchestrationPath\WinGetWin32Apps.json"
     

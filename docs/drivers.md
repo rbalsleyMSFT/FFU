@@ -19,6 +19,16 @@ The UI allows you to download the drivers prior to build and/or create a `Driver
 
 This is the location where drivers are downloaded to, or where you'll manually copy drivers to. The default is `.\FFUDevelopment\Drivers`
 
+## Drivers temporary download path
+
+This is the temporary folder used to download and extract driver packages and catalogs before copying the verified drivers to your **Drivers Folder**. It is also used to stage PE drivers and service WinRE when **Add PE Drivers to WinRE** is selected. Enter the folder path or click **Browse...** to select it. The path is saved with your build configuration and is also available as the `-DriversTempPath` command-line parameter.
+
+The default is `FFUDrv` at the root of the local drive containing your **Drivers Folder** (for example, `C:\FFUDrv`). Network driver folders use the system drive for temporary files. 
+
+Use a folder on a local NTFS or ReFS drive with a drive letter. The path must not contain whitespace and must be at most 41 characters long. Do not select a drive root or a folder reached through a junction or symbolic link. These limits keep the temporary paths short enough for driver extraction and servicing. FFU Builder removes its temporary operation folders when finished and removes the root folder if it is empty.
+
+WinRE image mounts require an [NTFS drive](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/dism/dismmountimage-function?view=windows-11). If the selected temporary folder is on ReFS, FFU Builder uses `FFUDrv` on the system drive for WinRE and records the location in the log. The system drive must be NTFS and have enough free space for the WinRE image and its mounted contents.
+
 ## PE Drivers Folder
 
 Path to the folder containing drivers to be injected into the WinPE deployment media. Default is `.\FFUDevelopment\PEDrivers`.
@@ -74,6 +84,24 @@ You can multi-select different models within the same make, or mix and match dif
 
 ![1776379241359](image/drivers/1776379241359.png)
 
+
+### Download and extraction folders
+
+Long driver filenames and nested folders can exceed the [Windows path limit](https://learn.microsoft.com/en-us/windows/win32/fileio/maximum-file-path-limitation). FFU Builder uses a shorter folder structure under **Drivers temporary download path** during extraction to help stay within that limit, then copies the verified drivers to your **Drivers Folder**.
+
+Each driver operation and package has its own 12-character ID. For example:
+
+```text
+C:\FFUDrv\736382af9b53\bb49f5e67b81\
+    i\  Input installer or downloaded package
+    o\  Extracted output
+    d\  Diagnostic logs
+```
+
+The example uses the default temporary path. A custom path uses the same operation and package folder structure. Temporary package folders are removed after processing.
+
+FFU Builder also removes the temporary root after the last driver operation completes, fails, or is cancelled. This applies to UI downloads and command-line builds/downloads. The folder is kept while another operation is using it or files remain that cleanup cannot remove, such as an extraction log that cannot be saved. Cleanup errors are recorded in the FFU log.
+
 ## Save Drivers.json
 
 After selecting the drivers you want to download, clicking **Save Drivers.json** will prompt you for a location to save the `Drivers.json` file to. The `Drivers.json` file is responsible for telling `BuildFFUVM.ps1` what drivers to download during the build process.
@@ -95,7 +123,8 @@ Below is an example of `Drivers.json`:
       {
         "Name": "Dell Pro Max Desktops Dell Pro Max Micro FCM2250,Dell Pro Max Micro XE FCM2250",
         "CabUrl": "https://downloads.dell.com/FOLDER13898125M/1/Dell_Pro_Max_Desktops_0D14.cab",
-        "SystemId": "0D14"
+        "SystemId": "0D14",
+        "IgnoreDriverDownloadErrors": false
       }
     ]
   },
@@ -124,11 +153,25 @@ Import Drivers.json allows you to import a previously saved Drivers.json file. T
 
 ## Download Selected
 
-Download Selected will download the selected models to the Drivers Folder path (default .\FFUDevelopment\Drivers). Drivers will download the the .\FFUDevelopment\Drivers\Make\Model folder. Download select also interacts with the Compress Driver Model Folder to WIM checkbox which will download and compress the drivers to WIM.
+Download Selected will download the selected models to the Drivers Folder path (default `.\FFUDevelopment\Drivers`). Drivers will download to the `\FFUDevelopment\Drivers\Make\Model` folder. Download selected also interacts with the **Compress Driver Model Folder to WIM** checkbox which will download and compress the drivers to WIM.
 
-If you've previously downloaded a driver model and want to compress it to a WIM, you can check he Compress Driver Model Folder to WIM checkbox and click Download Selected again. This will skip the download and compress the driver folder to a WIM file.
+If you've previously downloaded a complete driver model and want to compress it to a WIM, you can check the **Compress Driver Model Folder to WIM** checkbox and click **Download Selected** again. This will skip the download and compress the driver folder to a WIM file. Incomplete models are retried first.
 
-Download Selected leverages BITS and the BITS Priority can be controlled by the BITS Priority drop down on the Build tab. If driver downloads via the UI feel slow, change BITS Priority to Foreground to speed them up.
+Download Selected leverages BITS and the BITS Priority can be controlled by the **BITS Priority** drop down on the **Build** tab. If driver downloads via the UI feel slow, change BITS Priority to Foreground to speed them up.
+
+## Ignore Errors
+
+Check **Ignore Errors** for a model to continue past a driver that might be failing. By default, a driver download or extraction failure will hard fail and prevent downloading the rest of the drivers for that model. This works around that hard failure.
+
+FFU Builder keeps verified drivers and shows **Completed with warnings**. The model still fails if no usable packages remain. Catalog and publishing errors still stop processing.
+
+Use this option only if you can accept missing drivers. Review skipped drivers in the warning dialog after **Download Selected**, or in the PowerShell console during a build. The FFU log (either FFUDevelopment_UI.log or FFUDevelopment.log) contains full error details.
+
+The setting is saved per model in `Drivers.json` as `IgnoreDriverDownloadErrors`. Set it to `true` without quotation marks to enable it. When set to `false` or an omitted property keeps the original hard failure behavior.
+
+For CLI downloads using the legacy `-Make` and `-Model` properties, add `-IgnoreDriverDownloadErrors $true`. Models loaded through `-DriversJsonPath` use their saved setting instead.
+
+A successful download with **Ignore Errors** marks the model complete even when drivers were skipped.
 
 ## Clear List
 
@@ -188,11 +231,35 @@ This eliminates the need to maintain a separate, manually curated `PEDrivers` fo
 
 > Note
 >
-> If the PE Drivers folder already contains content when using this option, it will be cleared before the new driver set is copied in.
+> For deployment media builds without **Add PE Drivers to WinRE**, the PE Drivers folder is cleared before the new driver set is copied in. When **Add PE Drivers to WinRE** is selected, FFU Builder prepares a temporary driver bundle instead.
 >
-> Some drivers may fail to be added during injection, which is expected behavior and can be safely ignored.
+> Some drivers may fail to be added to deployment WinPE during injection. WinRE servicing stops the build if a selected driver cannot be added.
 >
 > Network adapters are not included when using the drivers folder as PE drivers source, so if you're using WDS or another network-based solution to copy your FFU and you've modified ApplyFFU.ps1, it's best to not use the **Use Drivers Folder as PE Driver Source** option and just copy in your required PE Drivers to the PE Drivers folder.
+
+### Add PE Drivers to WinRE
+
+Select **Add PE Drivers to WinRE** to add the PE driver bundle to the Windows Recovery Environment image in the FFU. This option uses the PE Drivers folder by default. When **Use Drivers Folder as PE Drivers Source** is also selected, WinRE uses the same filtered driver set as deployment WinPE.
+
+During the build, FFU Builder stages the shared driver bundle and temporary WinRE image files in a short operation folder under **Drivers temporary download path**. The build session records the workspace so it can be recovered after an interrupted build.
+
+FFU Builder adds the drivers after servicing Windows and sizes the Recovery partition for the resulting WinRE image. The build stops if WinRE is missing or a selected driver cannot be added. If the Recovery partition is removed, the script services the WinRE image in the Windows partition; Windows recovery still needs to be configured for the deployed device.
+
+If WinRE servicing fails and the offline SetupAPI log is available, FFU Builder saves it as `WinRE-SetupAPI-<id>.log` in the FFU development folder. The build log records the saved path or an error if saving fails.
+
+If deployment media contains a custom `WinRE\winre.wim`, the deployment script uses that image instead of the one in the FFU. Add the required drivers to the custom image separately.
+
+### Cache WinRE.wim in VHDX
+
+Select **Cache WinRE.wim in VHDX** to save the serviced WinRE image in the VHDX cache. **Allow VHDX Caching** must also be enabled. FFU Builder records a SHA-256 fingerprint of the PE driver bundle as `winreDriverBundleHash` in the matching cache configuration.
+
+When this option is cleared, FFU Builder can still reuse a matching standard VHDX cache that contains Windows updates and optional features. It adds the PE drivers to the working copy. A previously cached WinRE image with the same driver bundle can also be reused, but a new driver-serviced cache is not saved.
+
+For example:
+
+```powershell
+.\BuildFFUVM.ps1 -CopyPEDrivers $true -AddPEDriversToWinRE $true -AllowVHDXCaching $true -CacheWinREInVHDX $true
+```
 
 ## DriverMapping.json
 

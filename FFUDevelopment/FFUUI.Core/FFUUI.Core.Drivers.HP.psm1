@@ -4,7 +4,7 @@
 .DESCRIPTION
     This module contains the logic specific to handling HP drivers for the FFU Builder UI. It includes functions to:
     - Download and parse the HP PlatformList.xml to generate a list of supported HP computer models.
-    - For a selected model, find the most appropriate driver pack based on the specified Windows release and version, with intelligent fallback logic.
+    - For a selected model, combine the published catalogs for its Windows release and select the latest driver packages for each component.
     - Download the driver pack, extract all individual driver installers, and then extract the driver files from each installer.
     - Optionally, compress the final extracted drivers into a single WIM file for easier deployment.
     These functions are designed to be called by the main UI logic, often in parallel, to efficiently manage driver acquisition.
@@ -17,7 +17,8 @@ function Get-HPDriversModelList {
         [Parameter(Mandatory = $true)]
         [string]$DriversFolder,
         [Parameter(Mandatory = $true)]
-        [string]$Make # Expected to be 'HP'
+		[string]$Make,
+		[pscustomobject]$DriverOperationContext
     )
 
     WriteLog "Getting HP driver model list..."
@@ -38,12 +39,8 @@ function Get-HPDriversModelList {
         if (-not (Test-Path -Path $platformListCab) -or ((Get-Date) - (Get-Item $platformListCab).LastWriteTime).TotalDays -gt 7) {
             WriteLog "Downloading $platformListUrl to $platformListCab"
             # Use the private helper function for download with retry
-            Start-BitsTransferWithRetry -Source $platformListUrl -Destination $platformListCab -ErrorAction Stop
+			Expand-DriverCatalog -Source $platformListUrl -CabPath $platformListCab -XmlPath $platformListXml -DriverOperationContext $DriverOperationContext -ForceDownload -KeepCab
             WriteLog "PlatformList.cab download complete."
-            # Force extraction if downloaded
-            if (Test-Path -Path $platformListXml) {
-                Remove-Item -Path $platformListXml -Force
-            }
         }
         else {
             WriteLog "Using existing PlatformList.cab found at $platformListCab"
@@ -53,7 +50,7 @@ function Get-HPDriversModelList {
         if (-not (Test-Path -Path $platformListXml)) {
             WriteLog "Expanding $platformListCab to $platformListXml"
             # Use the private helper function for process invocation
-            Invoke-Process -FilePath "expand.exe" -ArgumentList @("`"$platformListCab`"", "`"$platformListXml`"") -ErrorAction Stop | Out-Null
+			Expand-DriverCatalog -Source $platformListUrl -CabPath $platformListCab -XmlPath $platformListXml -DriverOperationContext $DriverOperationContext -KeepCab
             WriteLog "PlatformList.xml extraction complete."
         }
         else {
@@ -128,14 +125,15 @@ function Save-HPDriversTask {
         [Parameter(Mandatory = $true)]
         [ValidateSet(10, 11)]
         [int]$WindowsRelease,
-        [Parameter(Mandatory = $true)]
-        [string]$WindowsVersion, # e.g., 22H2, 23H2, etc.
+        [Parameter()]
+        [string]$WindowsVersion,
         [Parameter()] # Made optional
         [System.Collections.Concurrent.ConcurrentQueue[hashtable]]$ProgressQueue = $null, # Default to null
         [Parameter()]
         [bool]$CompressToWim = $false, # New parameter for compression
         [Parameter()]
-        [bool]$PreserveSourceOnCompress = $false
+        [bool]$PreserveSourceOnCompress = $false,
+		[pscustomobject]$DriverOperationContext
     )
             
     $displayModelName = if (-not [string]::IsNullOrWhiteSpace($DriverItemData.Model)) { $DriverItemData.Model } else { $DriverItemData.Id }
@@ -155,6 +153,8 @@ function Save-HPDriversTask {
     $driverRelativePath = Join-Path -Path $make -ChildPath $sanitizedModelName # Relative path for the driver folder
     $finalStatus = "" # Initialize final status
     $successState = $true # Assume success unless an operation fails
+	$failedDrivers = [Collections.Generic.List[object]]::new()
+	$successfulPackageCount = 0
 
     if (-not (Test-Path -Path $DriversFolder -PathType Container)) {
         WriteLog "Creating Drivers folder: $DriversFolder"
@@ -167,8 +167,13 @@ function Save-HPDriversTask {
     
     if ($null -ne $ProgressQueue) { Invoke-ProgressUpdate -ProgressQueue $ProgressQueue -Identifier $identifier -Status "Checking HP drivers for $displayModelName..." }
     
+	$modelMutex = $null
+	$modelExisted = $true
     try {
-        # Check for existing drivers
+		$ignoreErrors = Get-DriverIgnoreDownloadErrors -DriverItem $DriverItemData
+		$modelMutex = Get-DriverPublicationMutex -FinalPath $modelSpecificFolder -Context $DriverOperationContext
+		$modelExisted = Test-Path -LiteralPath $modelSpecificFolder
+		$retryModel = Test-DriverModelIncomplete -ModelPath $modelSpecificFolder
         $existingDriver = Test-ExistingDriver -Make $make -Model $sanitizedModelName -DriversFolder $DriversFolder -Identifier $identifier -ProgressQueue $ProgressQueue
         if ($null -ne $existingDriver) {
             # The return object from Test-ExistingDriver uses 'Model' as the identifier key.
@@ -184,7 +189,8 @@ function Save-HPDriversTask {
                 WriteLog "Attempting compression of existing folder '$sourceFolderPath' to '$wimFilePath'."
                 if ($null -ne $ProgressQueue) { Invoke-ProgressUpdate -ProgressQueue $ProgressQueue -Identifier $identifier -Status "Compressing existing..." }
                 try {
-                    $null = Compress-DriverFolderToWim -SourceFolderPath $sourceFolderPath -DestinationWimPath $wimFilePath -WimName $identifier -WimDescription "Drivers for $identifier" -PreserveSource:$PreserveSourceOnCompress -ErrorAction Stop
+					if (-not (Compress-DriverFolderToWim -SourceFolderPath $sourceFolderPath -DestinationWimPath $wimFilePath -WimName $identifier -WimDescription "Drivers for $identifier" `
+						-PreserveSource:$PreserveSourceOnCompress -DriverOperationContext $DriverOperationContext -ErrorAction Stop)) { throw 'Driver folder compression failed. See the FFU log.' }
                     $existingDriver.Status = "Compression successful"
                     $existingDriver.DriverPath = $wimRelativePath
                     $existingDriver.Success = $true
@@ -202,6 +208,7 @@ function Save-HPDriversTask {
         }
 
         # If folder does not exist, proceed with download and extraction
+		Set-DriverModelDownloadState -ModelPath $modelSpecificFolder -State Incomplete -Context $DriverOperationContext
         WriteLog "HP drivers for '$identifier' not found locally. Starting download process..."
         if ($null -ne $ProgressQueue) { Invoke-ProgressUpdate -ProgressQueue $ProgressQueue -Identifier $identifier -Status "Downloading..." }
 
@@ -212,9 +219,7 @@ function Save-HPDriversTask {
             $platformListUrl = 'https://hpia.hpcloud.hp.com/ref/platformList.cab'
             $platformListCab = Join-Path -Path $hpDriversBaseFolder -ChildPath "platformList.cab"
             # Base folder already checked/created
-            Start-BitsTransferWithRetry -Source $platformListUrl -Destination $platformListCab -ErrorAction Stop
-            if (Test-Path -Path $platformListXml) { Remove-Item -Path $platformListXml -Force }
-            Invoke-Process -FilePath "expand.exe" -ArgumentList @("`"$platformListCab`"", "`"$platformListXml`"") -ErrorAction Stop | Out-Null
+			Expand-DriverCatalog -Source $platformListUrl -CabPath $platformListCab -XmlPath $platformListXml -DriverOperationContext $DriverOperationContext -ForceDownload -KeepCab
             WriteLog "PlatformList.xml download/extract complete for HP task."
             if (-not (Test-Path -Path $platformListXml)) {
                 throw "Failed to obtain PlatformList.xml for HP driver task."
@@ -240,117 +245,9 @@ function Save-HPDriversTask {
             throw "Model '$displayModelName' (SystemID: $systemIdentifier) not found in PlatformList.xml."
         }
 
-        $systemID = $platformNode.SystemID
-        # --- OS Node Selection with Fallback Logic ---
-        $selectedOSNode = $null
-        $selectedOSVersion = $null
-        $selectedOSRelease = $WindowsRelease # Start with the requested release
-
-        # Complete list of Windows 11 feature-update versions (newest to oldest)
-        $win11Versions = @(
-			"26H2", "25H2", "24H2", "23H2", "22H2", "21H2"
-        )
-
-        # Complete list of Windows 10 feature-update versions (newest to oldest)
-        $win10Versions = @(
-            "22H2", "21H2", "21H1", "20H2", "2004", "1909", "1903", "1809", "1803", "1709", "1703", "1607", "1511", "1507"
-        )
-
-        # Helper function to find a matching OS node for a given release and version list
-        function Find-MatchingOSNode {
-            param(
-                [int]$ReleaseToSearch,
-                [array]$VersionsToSearch
-            )
-            $osNodesForRelease = $platformNode.OS | Where-Object {
-                ($ReleaseToSearch -eq 11 -and $_.IsWindows11 -contains 'true') -or
-                ($ReleaseToSearch -eq 10 -and ($null -eq $_.IsWindows11 -or $_.IsWindows11 -notcontains 'true'))
-            }
-
-            if ($null -eq $osNodesForRelease) { return $null } 
-
-            foreach ($version in $VersionsToSearch) {
-                foreach ($osNode in $osNodesForRelease) {
-                    $releaseIDs = $osNode.OSReleaseIdFileName -replace 'H', 'h' -split ' '
-                    if ($releaseIDs -contains $version.ToLower()) {
-                        return @{ Node = $osNode; Version = $version }
-                    }
-                }
-            }
-            return $null 
-        }
-
-        # 1. Attempt Exact Match (Requested Release and Version)
-        WriteLog "Attempting to find exact match for Win$($WindowsRelease) ($($WindowsVersion))..."
-        $exactMatchResult = Find-MatchingOSNode -ReleaseToSearch $WindowsRelease -VersionsToSearch @($WindowsVersion)
-        if ($null -ne $exactMatchResult) {
-            $selectedOSNode = $exactMatchResult.Node
-            $selectedOSVersion = $exactMatchResult.Version
-            WriteLog "Exact match found: Win$($selectedOSRelease) ($($selectedOSVersion))."
-        }
-        else {
-            WriteLog "Exact match not found for Win$($WindowsRelease) ($($WindowsVersion))."
-            # 2. Fallback: Same Release, Other Versions (Newest First)
-            WriteLog "Attempting fallback within Win$($WindowsRelease)..."
-            $versionsForCurrentRelease = if ($WindowsRelease -eq 11) { $win11Versions } else { $win10Versions }
-            $fallbackVersions = $versionsForCurrentRelease | Where-Object { $_ -ne $WindowsVersion }
-            $fallbackResult = Find-MatchingOSNode -ReleaseToSearch $WindowsRelease -VersionsToSearch $fallbackVersions
-            if ($null -ne $fallbackResult) {
-                $selectedOSNode = $fallbackResult.Node
-                $selectedOSVersion = $fallbackResult.Version
-                WriteLog "Fallback successful within Win$($selectedOSRelease). Using version: $($selectedOSVersion)."
-            }
-            else {
-                WriteLog "Fallback within Win$($WindowsRelease) unsuccessful."
-                # 3. Fallback: Other Release, Versions (Newest First)
-                $otherRelease = if ($WindowsRelease -eq 11) { 10 } else { 11 }
-                WriteLog "Attempting fallback to Win$($otherRelease)..."
-                $versionsForOtherRelease = if ($otherRelease -eq 11) { $win11Versions } else { $win10Versions }
-                $otherFallbackResult = Find-MatchingOSNode -ReleaseToSearch $otherRelease -VersionsToSearch $versionsForOtherRelease
-                if ($null -ne $otherFallbackResult) {
-                    $selectedOSNode = $otherFallbackResult.Node
-                    $selectedOSVersion = $otherFallbackResult.Version
-                    $selectedOSRelease = $otherRelease 
-                    WriteLog "Fallback successful to Win$($selectedOSRelease). Using version: $($selectedOSVersion)."
-                }
-                else {
-                    WriteLog "Fallback to Win$($otherRelease) also failed."
-                }
-            }
-        }
-
-        if ($null -eq $selectedOSNode) {
-            $allAvailableVersions = @()
-            if ($platformNode.OS) {
-                foreach ($osNode in $platformNode.OS) {
-                    $osRel = if ($osNode.IsWindows11 -contains 'true') { 11 } else { 10 }
-                    $relIDs = $osNode.OSReleaseIdFileName -replace 'H', 'h' -split ' '
-                    foreach ($id in $relIDs) { $allAvailableVersions += "Win$($osRel) $($id)" }
-                }
-            }
-            $availableVersionsString = ($allAvailableVersions | Select-Object -Unique) -join ', '
-            if ([string]::IsNullOrWhiteSpace($availableVersionsString)) { $availableVersionsString = "None" }
-            throw "Could not find any suitable OS driver pack for model '$displayModelName' matching requested or fallback versions (Win$($WindowsRelease) $WindowsVersion). Available: $availableVersionsString"
-        }
-
-        $osReleaseIdFileName = $selectedOSNode.OSReleaseIdFileName -replace 'H', 'h' 
-        WriteLog "Using SystemID: $systemID and OS Info: Win$($selectedOSRelease) ($($selectedOSVersion)) for '$displayModelName'"
-        $archSuffix = $WindowsArch -replace "^x", "" 
-        $modelRelease = "$($systemID)_$($archSuffix)_$($selectedOSRelease).0.$($selectedOSVersion.ToLower())"
-        $driverCabUrl = "https://hpia.hpcloud.hp.com/ref/$systemID/$modelRelease.cab"
-        $driverCabFile = Join-Path -Path $hpDriversBaseFolder -ChildPath "$modelRelease.cab" # Store in base HP folder
-        $driverXmlFile = Join-Path -Path $hpDriversBaseFolder -ChildPath "$modelRelease.xml" # Store in base HP folder
-
-        if ($null -ne $ProgressQueue) { Invoke-ProgressUpdate -ProgressQueue $ProgressQueue -Identifier $identifier -Status "Downloading driver index..." }
-        WriteLog "Downloading HP Driver cab from $driverCabUrl to $driverCabFile"
-        Start-BitsTransferWithRetry -Source $driverCabUrl -Destination $driverCabFile -ErrorAction Stop
-        WriteLog "Expanding HP Driver cab $driverCabFile to $driverXmlFile"
-        if (Test-Path -Path $driverXmlFile) { Remove-Item -Path $driverXmlFile -Force }
-        Invoke-Process -FilePath "expand.exe" -ArgumentList @("`"$driverCabFile`"", "`"$driverXmlFile`"") -ErrorAction Stop | Out-Null
-
-        WriteLog "Parsing driver XML $driverXmlFile"
-        [xml]$driverXmlContent = Get-Content -Path $driverXmlFile -Raw -Encoding UTF8 -ErrorAction Stop
-        $updates = $driverXmlContent.ImagePal.Solutions.UpdateInfo | Where-Object { $_.Category -match '^Driver' }
+		if ($null -ne $ProgressQueue) { Invoke-ProgressUpdate -ProgressQueue $ProgressQueue -Identifier $identifier -Status "Selecting latest HP drivers..." }
+		$updates = @(Get-HPLatestDriverUpdates -Platform $platformNode -HPDriversFolder $hpDriversBaseFolder `
+			-WindowsArch $WindowsArch -WindowsRelease $WindowsRelease -DriverOperationContext $DriverOperationContext)
         $totalDrivers = ($updates | Measure-Object).Count
         $downloadedCount = 0
         WriteLog "Found $totalDrivers driver updates for $displayModelName."
@@ -375,32 +272,36 @@ function Save-HPDriversTask {
             if ($null -ne $ProgressQueue) { Invoke-ProgressUpdate -ProgressQueue $ProgressQueue -Identifier $identifier -Status $progressMsg }
             WriteLog "$progressMsg URL: $driverUrl"
 
-            if (Test-Path -Path $extractFolder) {
-                WriteLog "Driver already extracted to $extractFolder, skipping download."
-                continue
+            if (-not $retryModel -and (Test-Path -Path $extractFolder)) {
+				try { $null = Test-DriverExtractionOutput -Path $extractFolder -ComponentName "$identifier | $driverName $version"; $successfulPackageCount++; continue }
+				catch { WriteLog "Re-extracting incomplete HP package '$driverName': $($_.Exception.Message)" }
             }
             if (-not (Test-Path -Path $downloadFolder)) {
                 New-Item -Path $downloadFolder -ItemType Directory -Force -ErrorAction Stop | Out-Null
             }
-            WriteLog "Downloading driver to: $driverFilePath"
-            Start-BitsTransferWithRetry -Source $driverUrl -Destination $driverFilePath -ErrorAction Stop
-            WriteLog "Driver downloaded: $driverFilePath"
+			$driverWorkspace = New-DriverExtractionWorkspace -Context $DriverOperationContext -DriversFolder $DriversFolder -FileName $driverFileName -FinalPath $extractFolder -CachePath $driverFilePath -ComponentName "$identifier | $driverName $version"
+			try {
+			WriteLog "Downloading HP driver from '$driverUrl' to '$($driverWorkspace.InputPath)'."
+			Save-DriverPackageToWorkspace -Workspace $driverWorkspace -Source $driverUrl
             $progressMsg = "$downloadedCount/$totalDrivers Extracting $driverName"
             if ($null -ne $ProgressQueue) { Invoke-ProgressUpdate -ProgressQueue $ProgressQueue -Identifier $identifier -Status $progressMsg }
-            WriteLog "Creating extraction folder: $extractFolder"
-            New-Item -Path $extractFolder -ItemType Directory -Force -ErrorAction Stop | Out-Null
-            $arguments = "/s /e /f `"$extractFolder`"" 
-            WriteLog "Extracting driver $driverFilePath with args: $arguments"
-            WriteLog "Running HP Driver Extraction Command: $driverFilePath $arguments"
-            Invoke-Process -FilePath $driverFilePath -ArgumentList $arguments -ErrorAction Stop | Out-Null
-            # Start-Process -FilePath $driverFilePath -ArgumentList $arguments -Wait -NoNewWindow -ErrorAction Stop | Out-Null
-            WriteLog "Driver extracted to: $extractFolder"
-            Remove-Item -Path $driverFilePath -Force -ErrorAction SilentlyContinue
-            WriteLog "Deleted driver installer: $driverFilePath"
+			$arguments = "/s /e /f `"$($driverWorkspace.OutputPath)`""
+			WriteLog "Running HP Driver Extraction Command: $($driverWorkspace.InputPath) $arguments"
+			$null = Expand-HPDriverPackage -Workspace $driverWorkspace -ArgumentList $arguments
+			Publish-DriverExtractionContent -Workspace $driverWorkspace
+			$successfulPackageCount++
+			}
+			catch {
+				$failedDrivers.Add((Resolve-DriverPackageFailure -ErrorRecord $_ -IgnoreErrors $ignoreErrors `
+					-Workspace $driverWorkspace -Make $make -Model $identifier -DriverName $driverName -Source $driverUrl))
+			}
+			finally {
+				$null = Remove-DriverExtractionWorkspace -Workspace $driverWorkspace
+			}
         }
 
-        Remove-Item -Path $driverCabFile, $driverXmlFile -Force -ErrorAction SilentlyContinue
-        WriteLog "Cleaned up driver cab and xml files for $displayModelName"
+		if ($successfulPackageCount -eq 0) { throw "No usable drivers remain for HP model '$identifier'." }
+		Set-DriverModelDownloadState -ModelPath $modelSpecificFolder -State Complete -Context $DriverOperationContext
         
         $finalStatus = "Completed" 
         if ($CompressToWim) {
@@ -408,7 +309,8 @@ function Save-HPDriversTask {
             $wimFilePath = Join-Path -Path $hpDriversBaseFolder -ChildPath "$($identifier).wim"
             WriteLog "Compressing '$modelSpecificFolder' to '$wimFilePath'..."
             try {
-                $null = Compress-DriverFolderToWim -SourceFolderPath $modelSpecificFolder -DestinationWimPath $wimFilePath -WimName $identifier -WimDescription "Drivers for $identifier" -PreserveSource:$PreserveSourceOnCompress -ErrorAction Stop
+				if (-not (Compress-DriverFolderToWim -SourceFolderPath $modelSpecificFolder -DestinationWimPath $wimFilePath -WimName $identifier -WimDescription "Drivers for $identifier" `
+					-PreserveSource:$PreserveSourceOnCompress -DriverOperationContext $DriverOperationContext -ErrorAction Stop)) { throw 'Driver folder compression failed. See the FFU log.' }
                 WriteLog "Compression successful for '$identifier'."
                 $finalStatus = "Completed & Compressed"
                 $driverRelativePath = Join-Path -Path $make -ChildPath "$($identifier).wim" # Update relative path to the WIM
@@ -418,6 +320,7 @@ function Save-HPDriversTask {
                 $finalStatus = "Completed (Compression Failed)"
             }
         }
+		if ($failedDrivers.Count -gt 0) { $finalStatus += " with warnings ($($failedDrivers.Count) skipped)" }
         $successState = $true
     }
     catch {
@@ -426,11 +329,14 @@ function Save-HPDriversTask {
         $finalStatus = "Error: $($_.Exception.Message.Split([Environment]::NewLine)[0])"
         $successState = $false
         $driverRelativePath = $null # Ensure path is null on error
-        Remove-DriverModelFolder -DriversFolder $DriversFolder -TargetFolder $modelSpecificFolder -Description $identifier
+		if (-not $modelExisted) { Remove-DriverModelFolder -DriversFolder $DriversFolder -TargetFolder $modelSpecificFolder -Description $identifier }
     }
+	finally {
+		if ($null -ne $modelMutex) { $modelMutex.ReleaseMutex(); $modelMutex.Dispose() }
+	}
             
     if ($null -ne $ProgressQueue) { Invoke-ProgressUpdate -ProgressQueue $ProgressQueue -Identifier $identifier -Status $finalStatus }
-    return [PSCustomObject]@{ Identifier = $identifier; Status = $finalStatus; Success = $successState; DriverPath = $driverRelativePath }
+    return [PSCustomObject]@{ Identifier = $identifier; Status = $finalStatus; Success = $successState; DriverPath = $driverRelativePath; FailedDrivers = $failedDrivers.ToArray() }
 }
 
 Export-ModuleMember -Function *
