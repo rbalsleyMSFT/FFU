@@ -1,5 +1,61 @@
 # Change Log
 
+# 2612.1
+
+## What's Changed
+
+### Drivers
+
+Many behind the scenes and not so behind the scenes changes have been added to make driver download and extraction more reliable for drivers that extract to long paths.
+
+- Incomplete driver downloads will now have a flag file that marks the download incomplete. This should make incomplete downloads more obvious and allow for retries in the event something happened and you redownload the drivers again
+- Better handling of power management drivers. OEMs generally use a provisioning package to apply power management settings and might also have a companion driver that needs to be installed.
+- Fixed an issue with HP drivers across different Windows releases. HP does this thing where for new releases of Windows it will approve/publish new drivers for a new release of Windows, but leave the other drivers flagged for a prior release. For example, in 26H2, a small number of drivers was listed for a model, however the bulk of the other drivers were listed for 25H2. The 25H2 list was complete, but 26H2 was incomplete. The fix was to combine the catalog for Windows 11 versions and only retain the latest versions for each hardware component.
+- Fixed a similar issue for Lenovo, which will also help for older models where Windows 11 would have a small number of drivers, but Windows 10 had the bulk of them, even though Windows 11 was supported. This would impact devices that were released like a year or two before Windows 11. If you have older Lenovo devices that were released just before Windows 11, this fix should help.
+
+### New Drivers Temp Download Path
+
+For long driver paths, there's a new temp download path that you can customize. It defaults to the FFUDrv folder on the drive that the drivers folder is installed to (e.g. if drivers is C:\FFUDevelopment\Drivers, it'll default to C:\FFUDrv). In the CLI, there's a new parameter ``-DriversTempPath`` that can be set. This should fix a number of issues we've seen with, primarily, Dell devices (but others have cropped up too, but mostly Dell). The folder is cleaned up afterwards.
+
+### Ignore Driver Download Errors
+
+There is now a per-model option to ignore driver download errors. This will help in situations where there might be a driver that can't be downloaded or extracted for whatever reason, but you might be comfortable deploying without that driver. 
+
+### Add PE drivers to WinRE
+
+You can now service WinRE just like WinPE when making deployment media. When selecting Add PE Drivers to WinRE, it will use the PEDrivers folder to include those drivers in the WinRE image. If you also select Use Drivers Folder as PE Drivers Soruce, WinRE will use the same filtered driver set that WinPE will use. 
+
+### Customizable MSR and System Partitions
+
+You can now customize the MSR and System partition sizes in the UI. This also includes new optional parameters `-SystemPartitionSize` and `-MSRPartitionSize`for the CLI.
+
+### VM Timeout
+
+Added a new VM Timeout parameter which allows FFU Builder to monitor the amount of time the VM build takes. The default timeout is 180 minutes. FFU Builder monitors the build VM after it starts, including Windows setup, app installation, and Sysprep. It continues as soon as the VM shuts down and captures only if Sysprep generalized the image for OOBE. If the VM hasn't shut down by the limit, the build fails without capturing. Increase the value for builds that need more time. This setting doesn't apply to VHDX-only builds.
+
+### Additional Diagnostic Logging
+
+Added a new Diagnostics folder in the FFUDevelopment folder (e.g. C:\FFUDevelopment\Diagnostics) which will capture logs from both the host and Guest in the event of a build failure or timeout. This should make troubleshooting much easier and prevent hanging on a failure in the VM. 
+
+### Complete Re-Write of USBImagingToolCreator.ps1
+
+The USBImagingToolCreator.ps1 script should now operate similar to how the BuildFFUVM.ps1 script creates USB drives. This update sets the foundation for creating a new UI for building USB drives without having to go through a full build and should allow for more customizable ways to create one or many drives. 
+
+### WinGet Argument Override
+
+In some cases you might want to use WinGet applications, but need to specify different arguments. Now you can! A new column has been added that will allow you to add your own arguments.
+
+### PowerShell 7.7 MSIX Handling
+
+FFU Builder will throw a failure if you're using PowerShell 7.7 or any build installed using the MSIX installer. This is due to limitations with registry virtualization and DISM. Until this is fixed by Microsoft, there isn't a way to use MSIX installed versions of PowerShell 7. Use PowerShell 7.6 MSI, or use the standalone ZIP build of PowerShell 7.7. 
+
+### Misc
+
+- Fixed a potential boot failure after deploying an FFU captured from an offline-serviced VHDX. FFU Builder now refreshes the EFI boot files after applying updates, before caching the VHDX.
+- Fixed an issue where Windows Home 26H2 automatically starts Bitlocker encryption in the build VM. FFU Builder will now disable automatic encryption while it's building in the VM if it's detected and set it back once the build is complete.
+- Fixed an issue with Hyper-V status detection when running on Windows Server. The home page of FFU Builder UI should no longer show an error when Hyper-V is installed.
+- Fixed an issue with WinGet ZIP packages that had nested installers
+
 # 2609.1
 
 ## What's Changed
